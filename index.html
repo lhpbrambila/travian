@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Travian Idle v1.4.5 — Cloud Save (Supabase)</title>
+  <title>Travian Idle v1.4.8 — Cloud Save (Supabase)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -26,15 +26,13 @@
 
   <script>
     // ========================================================================
-    // CONFIGURAÇÃO DO SUPABASE (100% GRATUITO - REST NATIVO COMPATÍVEL MOBILE)
-    // ========================================================================
-    const SUPABASE_URL = 'https://eoydtyvtumsbnbgyyswx.supabase.co';
-    const SUPABASE_ANON_KEY = 'sb_publishable_iuh7jr1qlkVu-94enO-8Gg_0SUA85Ve';
-
-    // ========================================================================
-    // TRAVIAN IDLE V1.4.5 — ÍCONES VETORIAIS SVG + NOTIFICAÇÕES 5S CORRIGIDAS
+    // TRAVIAN IDLE V1.4.8 — CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
     // ========================================================================
     (function () {
+      // Credenciais do Supabase configuradas:
+      const SUPABASE_URL = 'https://eoydtyvtumsbnbgyyswx.supabase.co';
+      const SUPABASE_ANON_KEY = 'sb_publishable_iuh7jr1qlkVu-94enO-8Gg_0SUA85Ve';
+
       const STORAGE_KEY = 'travian_idle_v1_3_ghpages_save';
       const SESSION_KEY = 'travian_idle_v1_3_sb_session';
       const DEFAULT_SEED = 'TERRA-MEDIA-01';
@@ -188,6 +186,16 @@
           reqs: [{ b: 'main_building', lvl: 1, label: 'Edifício Principal Nv. 1' }],
           grad: 'from-indigo-700 to-slate-900 border-indigo-400',
         },
+        city_wall: {
+          name: 'Muralha',
+          tagline: 'Protege contra invasores',
+          desc: 'Fortifica a aldeia. Cada nível aumenta em 5% a defesa total, soma +10 de defesa base e reduz em 4% as perdas de recursos num saque (Nv.10: +50% defesa, +100 base, -40% perdas).',
+          baseCost: { wood: 120, clay: 200, iron: 80, crop: 30 },
+          baseTime: 28,
+          allowMultiple: false,
+          reqs: [{ b: 'main_building', lvl: 3, label: 'Edifício Principal Nv. 3' }],
+          grad: 'from-stone-500 to-stone-900 border-stone-300',
+        },
         residence: {
           name: 'Residência',
           tagline: 'Libera Colonizadores (Nv.5+)',
@@ -208,6 +216,7 @@
         'embassy',
         'barracks',
         'cranny',
+        'city_wall',
         'residence',
       ];
 
@@ -750,7 +759,179 @@
           alliance: null,
           reports: [],
           soundEnabled: true,
+          progressAt: 0,
           lastUpdated: now,
+        };
+      }
+
+      // ======================================================================
+      // V1.4.8 — HELPERS: escape de HTML, fila efetiva, migração e conflito de saves
+      // ======================================================================
+      let pushInFlight = false;
+      let pushTimer = null;
+
+      function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+      }
+
+      // Maior nível alvo já enfileirado para um campo ou terreno
+      function queuedTargetLevel(v, kind, targetId) {
+        let lvl = 0;
+        for (const q of v.queue || []) {
+          if (q.kind === kind && q.targetId === targetId) lvl = Math.max(lvl, Number(q.targetLevel) || 0);
+        }
+        return lvl;
+      }
+
+      function effectiveFieldLevel(v, f) {
+        return Math.max(f.level || 0, queuedTargetLevel(v, 'field', f.id));
+      }
+
+      // Terreno considerando as obras já na fila (tipo e nível "efetivos")
+      function effectiveSlot(v, s) {
+        let type = s.buildingType || null;
+        let level = s.level || 0;
+        for (const q of v.queue || []) {
+          if (q.kind === 'building' && q.targetId === s.id) {
+            if (!type && q.bType) type = q.bType;
+            level = Math.max(level, Number(q.targetLevel) || 0);
+          }
+        }
+        return { id: s.id, buildingType: type, level, builtLevel: s.level || 0 };
+      }
+
+      function progressScore(st) {
+        if (!st || !Array.isArray(st.villages)) return 0;
+        let total = 0;
+        for (const vl of st.villages) {
+          for (const f of vl.fields || []) total += Number(f.level) || 0;
+          for (const sl of vl.slots || []) total += sl && sl.buildingType ? Number(sl.level) || 0 : 0;
+        }
+        return total + Math.max(0, st.villages.length - 1) * 50;
+      }
+
+      // Normaliza qualquer save (local, nuvem, importado) para o formato atual
+      function migrateState(raw) {
+        if (!raw || typeof raw !== 'object' || !Array.isArray(raw.villages) || raw.villages.length === 0) return null;
+        const now = Date.now();
+        const n = (x, d) => (Number.isFinite(Number(x)) ? Number(x) : d);
+        const s = { ...raw };
+        s.worldSeed = String(s.worldSeed || DEFAULT_SEED).trim().toUpperCase();
+        if (typeof s.peaceEndsAt !== 'number') s.peaceEndsAt = 0;
+        s.lastUpdated = Math.min(now, n(s.lastUpdated, now));
+        s.nextRaidCheckAt = n(s.nextRaidCheckAt, s.lastUpdated + 120000);
+        s.progressAt = n(s.progressAt, 0);
+        s.soundEnabled = s.soundEnabled !== false;
+        s.barbarianStates = s.barbarianStates && typeof s.barbarianStates === 'object' ? s.barbarianStates : {};
+        s.incomingAttacks = Array.isArray(s.incomingAttacks) ? s.incomingAttacks : [];
+        s.tradeCaravans = Array.isArray(s.tradeCaravans) ? s.tradeCaravans : [];
+        s.reports = Array.isArray(s.reports) ? s.reports : [];
+        s.marches = (Array.isArray(s.marches) ? s.marches : [])
+          .filter((m) => m && typeof m === 'object')
+          .map((m) => ({ ...m, troops: makeTroops(m.troops), loot: { wood: 0, clay: 0, iron: 0, crop: 0, ...(m.loot || {}) } }));
+        if (s.alliance && typeof s.alliance === 'object') {
+          s.alliance = { ...s.alliance, members: Array.isArray(s.alliance.members) ? s.alliance.members : [] };
+        } else {
+          s.alliance = null;
+        }
+        s.villages = s.villages.map((v0, i) => {
+          const v = v0 || {};
+          const r = v.resources || {};
+          const rawFields = Array.isArray(v.fields) ? v.fields : [];
+          const defaults = makeFields();
+          return {
+            ...v,
+            id: v.id || 'v_' + (i + 1),
+            name: String(v.name || 'Aldeia ' + (i + 1)),
+            x: n(v.x, 0),
+            y: n(v.y, 0),
+            oases: Array.isArray(v.oases) ? v.oases : [],
+            resources: { wood: Math.max(0, n(r.wood, 0)), clay: Math.max(0, n(r.clay, 0)), iron: Math.max(0, n(r.iron, 0)), crop: Math.max(0, n(r.crop, 0)) },
+            fields: defaults.map((d) => {
+              const f = rawFields.find((x) => x && x.id === d.id);
+              return {
+                id: d.id,
+                type: f && FIELD_CONFIG[f.type] ? f.type : d.type,
+                level: Math.max(0, Math.min(MAX_FIELD_LEVEL, Math.floor(n(f && f.level, 0)))),
+              };
+            }),
+            slots: normalizeSlots(v.slots),
+            queue: (Array.isArray(v.queue) ? v.queue : []).filter(
+              (q) => q && typeof q.endsAt === 'number' && (q.kind === 'field' || (q.kind === 'building' && BUILDING_CONFIG[q.bType]))
+            ),
+            troops: makeTroops(v.troops),
+            training: (Array.isArray(v.training) ? v.training : []).filter((t) => t && UNIT_CONFIG[t.unitType] && n(t.count, 0) > 0),
+          };
+        });
+        if (!s.villages.some((vl) => vl.id === s.activeVillageId)) s.activeVillageId = s.villages[0].id;
+        s.timeScale = 1;
+        return s;
+      }
+
+      // Decide qual save usar quando existe um local e um da nuvem
+      function decideSaveSource(cloudState, force) {
+        const lScore = progressScore(state);
+        const cScore = progressScore(cloudState);
+        if (force || lScore === 0) return 'cloud';
+        const lAt = Number(state.progressAt) || 0;
+        const cAt = Number(cloudState.progressAt) || 0;
+        let pick;
+        if (cAt !== lAt) pick = cAt > lAt ? 'cloud' : 'local';
+        else pick = cScore >= lScore ? 'cloud' : 'local';
+        const pickedScore = pick === 'cloud' ? cScore : lScore;
+        const otherScore = pick === 'cloud' ? lScore : cScore;
+        if (pickedScore < otherScore) {
+          const fmt = (t) => (t ? new Date(t).toLocaleString('pt-BR') : 'sem data');
+          const useCloud = window.confirm(
+            'Conflito entre saves:\n• Nuvem: ' + cScore + ' pts (última ação: ' + fmt(cAt) + ')\n• Este aparelho: ' + lScore + ' pts (última ação: ' + fmt(lAt) + ')\n\nOK = usar o save da NUVEM (o local vira backup).\nCancelar = manter ESTE APARELHO e enviá-lo para a nuvem.'
+          );
+          return useCloud ? 'cloud' : 'local';
+        }
+        return pick;
+      }
+
+      function hasBackup() {
+        try {
+          return !!localStorage.getItem(STORAGE_KEY + '_backup');
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function makeBackup() {
+        try {
+          localStorage.setItem(STORAGE_KEY + '_backup', JSON.stringify(state));
+        } catch (_) {}
+      }
+
+      function schedulePush() {
+        cloud.dirty = true;
+        if (pushTimer) clearTimeout(pushTimer);
+        pushTimer = setTimeout(() => {
+          pushTimer = null;
+          pushCloudSave(false);
+        }, 4000);
+      }
+
+      // Muralha: nível 0 (não construída) a 10
+      function getWallEffects(lvl) {
+        const l = Math.max(0, Math.min(10, Math.floor(Number(lvl) || 0)));
+        return { lvl: l, pct: l * 5, flat: l * 10, loot: l * 4 };
+      }
+
+      function getVillageDefense(village) {
+        const wallLvl = (village.slots || []).reduce(
+          (m, s) => (s && s.buildingType === 'city_wall' && s.level > 0 ? Math.max(m, s.level) : m),
+          0
+        );
+        const w = getWallEffects(wallLvl);
+        let raw = 40 + w.flat;
+        for (const u of UNIT_ORDER) raw += (village.troops[u] || 0) * UNIT_CONFIG[u].def;
+        return {
+          power: Math.round(raw * (1 + w.pct / 100)),
+          wallLvl: w.lvl,
+          wallPct: w.pct,
+          lootReduction: w.loot / 100,
         };
       }
 
@@ -894,7 +1075,7 @@
           return { label: r.label, ok: maxF >= r.lvl };
         });
         const unlocked = reqStatus.every((x) => x.ok);
-        const existing = village.slots.filter((s) => s.buildingType === bType);
+        const existing = village.slots.map((s) => effectiveSlot(village, s)).filter((s) => s.buildingType === bType);
         let canBuild = unlocked;
         let reason = '';
         if (!unlocked) {
@@ -995,21 +1176,56 @@
           const origin = villages.find((v) => v.id === m.originVillageId) || villages[0];
           if (m.status === 'outgoing' && endCursor >= m.arrivesAt) {
             cloud.dirty = true;
-            const tile = generateTile(prev.worldSeed, m.targetX, m.targetY);
-            if (m.mission === 'settle' && m.troops.settler >= 3 && tile.type === 'valley') {
-              const colNum = villages.length + 1;
-              const colName = `Colônia ${colNum} (${m.targetX}|${m.targetY})`;
-              villages.push(createVillage(`v_${Date.now()}_${colNum}`, colName, m.targetX, m.targetY, tile.valley));
-              reports.unshift({
-                id: `r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                ts: m.arrivesAt,
-                title: `${colName} (${m.targetX}|${m.targetY})`,
-                kind: 'settle',
-                outcome: 'victory',
-                info: `Nova aldeia fundada com sucesso (${tile.valley.label})! Selecione-a no topo para alternar.`,
-              });
-              event = { sound: 'victory', toast: `Nova aldeia fundada: ${colName}!` };
-              continue;
+            const alreadyOccupied = villages.some((vl) => vl.x === m.targetX && vl.y === m.targetY);
+            const tile = alreadyOccupied
+              ? { x: m.targetX, y: m.targetY, type: 'player_village' }
+              : generateTile(prev.worldSeed, m.targetX, m.targetY);
+
+            if (m.mission === 'settle') {
+              if (m.troops.settler >= 3 && tile.type === 'valley' && !alreadyOccupied) {
+                const colNum = villages.length + 1;
+                const colName = `Colônia ${colNum} (${m.targetX}|${m.targetY})`;
+                villages.push(createVillage(`v_${Date.now()}_${colNum}`, colName, m.targetX, m.targetY, tile.valley));
+                // Consome os 3 colonizadores utilizados na fundação da nova aldeia
+                m.troops.settler = Math.max(0, m.troops.settler - 3);
+                reports.unshift({
+                  id: `r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  ts: m.arrivesAt,
+                  title: `${colName} (${m.targetX}|${m.targetY})`,
+                  kind: 'settle',
+                  outcome: 'victory',
+                  info: `Nova aldeia fundada com sucesso (${tile.valley.label})! Os 3 colonizadores estabeleceram a colônia. Selecione-a no topo para alternar.`,
+                });
+                event = { sound: 'victory', toast: `Nova aldeia fundada: ${colName}!` };
+                const remainingSettlers = UNIT_ORDER.reduce((s, u) => s + (m.troops[u] || 0), 0);
+                if (remainingSettlers > 0) {
+                  m = {
+                    ...m,
+                    status: 'returning',
+                    departedAt: m.arrivesAt,
+                    arrivesAt: m.arrivesAt + m.travelMs,
+                  };
+                  keptMarches.push(m);
+                }
+                continue;
+              } else {
+                reports.unshift({
+                  id: `r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  ts: m.arrivesAt,
+                  title: `Fundação cancelada (${m.targetX}|${m.targetY})`,
+                  kind: 'settle',
+                  outcome: 'defeat',
+                  info: `O vale (${m.targetX}|${m.targetY}) já estava ocupado. Seus colonizadores estão retornando para ${origin.name}.`,
+                });
+                m = {
+                  ...m,
+                  status: 'returning',
+                  departedAt: m.arrivesAt,
+                  arrivesAt: m.arrivesAt + m.travelMs,
+                };
+                keptMarches.push(m);
+                continue;
+              }
             }
 
             let baseAtkPow = 0;
@@ -1106,11 +1322,11 @@
             cloud.dirty = true;
             const tv = villages.find((v) => v.id === a.targetVillageId) || villages[0];
             const cap = getCapacities(tv);
-            let defPow = 40;
-            for (const u of UNIT_ORDER) defPow += (tv.troops[u] || 0) * UNIT_CONFIG[u].def;
+            const dInfo = getVillageDefense(tv);
+            const defPow = dInfo.power;
             const won = defPow >= a.atkPower;
             if (!won) {
-              const factor = 0.25;
+              const factor = 0.25 * (1 - dInfo.lootReduction);
               tv.resources.wood = Math.max(0, tv.resources.wood - Math.floor(Math.max(0, tv.resources.wood - cap.cranny) * factor));
               tv.resources.clay = Math.max(0, tv.resources.clay - Math.floor(Math.max(0, tv.resources.clay - cap.cranny) * factor));
               tv.resources.iron = Math.max(0, tv.resources.iron - Math.floor(Math.max(0, tv.resources.iron - cap.cranny) * factor));
@@ -1122,7 +1338,9 @@
               title: `Invasão em ${tv.name} (${tv.x}|${tv.y})`,
               kind: 'defense',
               outcome: won ? 'victory' : 'defeat',
-              info: won ? `${a.attacker} repelido pela defesa (${defPow} vs ${a.atkPower}).` : `${a.attacker} saqueou parte dos recursos.`,
+              info: won
+                ? `${a.attacker} repelido pela defesa (${defPow} vs ${a.atkPower}${dInfo.wallLvl > 0 ? `, Muralha Nv.${dInfo.wallLvl}` : ''}).`
+                : `${a.attacker} saqueou parte dos recursos (defesa ${defPow} vs ${a.atkPower}${dInfo.wallLvl > 0 ? `, Muralha Nv.${dInfo.wallLvl} reduziu as perdas` : ', sem Muralha'}).`,
             });
             event = { sound: won ? 'victory' : 'defeat', toast: won ? `Defesa bem-sucedida em ${tv.name}!` : `${tv.name} sofreu saque inimigo!` };
           } else {
@@ -1206,6 +1424,7 @@
             tradeCaravans: caravans,
             alliance,
             reports: reports.slice(0, 30),
+            progressAt: prev.progressAt || 0,
             timeScale: 1,
             lastUpdated: targetNow,
           },
@@ -1221,12 +1440,9 @@
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (parsed && Array.isArray(parsed.villages) && parsed.villages.length > 0) {
-            if (typeof parsed.peaceEndsAt !== 'number') parsed.peaceEndsAt = 0;
-            if (!Array.isArray(parsed.tradeCaravans)) parsed.tradeCaravans = [];
-            if (parsed.alliance === undefined) parsed.alliance = null;
-            parsed.timeScale = 1;
-            state = stepSimulation(parsed, Date.now()).state;
+          const migrated = migrateState(parsed);
+          if (migrated) {
+            state = stepSimulation(migrated, Date.now()).state;
           }
         }
       } catch (_) {}
@@ -1294,6 +1510,11 @@
 
       async function pushCloudSave(forceToast = false) {
         if (!isSupabaseConfigured || !cloud.user || !cloud.accessToken) return;
+        if (pushInFlight) {
+          cloud.dirty = true;
+          return;
+        }
+        pushInFlight = true;
         cloud.status = 'syncing';
         if (forceToast) render();
         try {
@@ -1329,6 +1550,7 @@
           cloud.lastError = err.message || 'Erro desconhecido';
           if (forceToast) setToast('Erro ao salvar na nuvem: ' + cloud.lastError, true);
         }
+        pushInFlight = false;
         render();
       }
 
@@ -1354,15 +1576,9 @@
 
           const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
           if (row && row.game_data && Array.isArray(row.game_data.villages) && row.game_data.villages.length > 0) {
-            const cloudState = row.game_data;
-            const localLvls = state.villages.reduce((acc, vl) => acc + vl.fields.reduce((s, f) => s + f.level, 0), 0);
-            const cloudLvls = cloudState.villages.reduce((acc, vl) => acc + vl.fields.reduce((s, f) => s + f.level, 0), 0);
-
-            if (forceToast || cloudLvls > 0 || localLvls === 0 || (cloudState.lastUpdated || 0) >= (state.lastUpdated || 0)) {
-              if (typeof cloudState.peaceEndsAt !== 'number') cloudState.peaceEndsAt = 0;
-              if (!Array.isArray(cloudState.tradeCaravans)) cloudState.tradeCaravans = [];
-              if (cloudState.alliance === undefined) cloudState.alliance = null;
-              cloudState.timeScale = 1;
+            const cloudState = migrateState(row.game_data);
+            if (cloudState && decideSaveSource(cloudState, forceToast) === 'cloud') {
+              if (progressScore(state) > 0) makeBackup();
               state = stepSimulation(cloudState, Date.now()).state;
               const av = getActiveVillage();
               ui.mapCenter = { x: av.x, y: av.y };
@@ -1387,7 +1603,7 @@
 
       async function signInWithEmail(email, password) {
         if (!isSupabaseConfigured) {
-          setToast('Configure a chave do Supabase no topo do index.html.', true);
+          setToast('Configure a chave do Supabase no topo do arquivo.', true);
           return;
         }
         if (!email || !password) {
@@ -1424,7 +1640,7 @@
 
       async function signUpWithEmail(email, password) {
         if (!isSupabaseConfigured) {
-          setToast('Configure a chave do Supabase no topo do index.html.', true);
+          setToast('Configure a chave do Supabase no topo do arquivo.', true);
           return;
         }
         if (!email || password.length < 6) {
@@ -1469,11 +1685,9 @@
       }
 
       function saveNow(markCloudDirty = true) {
+        if (markCloudDirty) state.progressAt = Date.now();
         saveLocal();
-        if (markCloudDirty && cloud.user) {
-          cloud.dirty = true;
-          pushCloudSave(false);
-        }
+        if (markCloudDirty && cloud.user) schedulePush();
       }
 
       try {
@@ -1522,7 +1736,7 @@
           : cloud.user
           ? `<button id="btnCloudMenu" class="px-2.5 py-1.5 rounded-lg bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-500/60 text-emerald-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
                ${svgIcon(cloud.status === 'syncing' ? 'sync' : cloud.status === 'error' ? 'alert' : 'cloud', 'w-3.5 h-3.5')}
-               <span class="max-w-[110px] truncate">${cloud.user.email || 'Conectado'}</span>
+               <span class="max-w-[110px] truncate">${esc(cloud.user.email || 'Conectado')}</span>
              </button>`
           : `<button id="btnCloudLogin" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow cursor-pointer">
                ${svgIcon('cloud', 'w-3.5 h-3.5')}
@@ -1534,10 +1748,10 @@
             <div class="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2 min-w-0">
-                  <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.4.5</span>
+                  <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.4.8</span>
                   ${
                     state.alliance
-                      ? `<span class="px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200 text-[11px] font-extrabold">[${state.alliance.tag}] Nv.${state.alliance.level}</span>`
+                      ? `<span class="px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200 text-[11px] font-extrabold">[${esc(state.alliance.tag)}] Nv.${Number(state.alliance.level) || 1}</span>`
                       : ''
                   }
                   ${
@@ -1547,9 +1761,9 @@
                             .map((vl) => `<option value="${vl.id}" ${vl.id === v.id ? 'selected' : ''}>${vl.name} (${vl.x}|${vl.y})</option>`)
                             .join('')}
                         </select>`
-                      : `<h1 class="font-bold text-sm sm:text-base text-amber-100 truncate">${v.name} (${v.x}|${v.y})</h1>`
+                      : `<h1 class="font-bold text-sm sm:text-base text-amber-100 truncate">${esc(v.name)} (${v.x}|${v.y})</h1>`
                   }
-                  <span class="hidden md:inline-block text-[10px] font-mono px-2 py-0.5 rounded bg-stone-800 border border-stone-700 text-amber-300">Seed: ${state.worldSeed}</span>
+                  <span class="hidden md:inline-block text-[10px] font-mono px-2 py-0.5 rounded bg-stone-800 border border-stone-700 text-amber-300">Seed: ${esc(state.worldSeed)}</span>
                   ${
                     isPeace
                       ? `<span class="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200">${svgIcon('peace', 'w-3 h-3')}<span>Paz: ${peaceDays}d ${peaceHours}h</span></span>`
@@ -1572,7 +1786,7 @@
               ${
                 incAtk
                   ? `<div class="px-3 py-2 rounded-xl bg-red-950 border border-red-500 text-red-100 flex items-center justify-between gap-2 text-xs font-bold animate-pulse">
-                      <span class="inline-flex items-center gap-1.5">${svgIcon('alert', 'w-4 h-4 text-red-400')}<span>INVASÃO: ${incAtk.attacker} (Força ~${incAtk.atkPower})</span></span>
+                      <span class="inline-flex items-center gap-1.5">${svgIcon('alert', 'w-4 h-4 text-red-400')}<span>INVASÃO: ${esc(incAtk.attacker)} (Força ~${Number(incAtk.atkPower) || 0} • Sua defesa: ${getVillageDefense(state.villages.find((vl) => vl.id === incAtk.targetVillageId) || v).power})</span></span>
                       <span class="font-mono bg-red-800 px-2 py-0.5 rounded">Impacto: ${fmtTime(Math.max(0, Math.ceil((incAtk.impactsAt - now) / 1000)))}</span>
                     </div>`
                   : ''
@@ -1611,7 +1825,7 @@
             ui.toast
               ? `<div class="fixed bottom-20 inset-x-0 z-40 flex justify-center px-4 pointer-events-none">
                   <div class="px-4 py-2.5 rounded-xl shadow-xl border text-xs sm:text-sm font-semibold ${ui.toast.isErr ? 'bg-red-950 border-red-600 text-red-100' : 'bg-stone-900 border-amber-500 text-amber-100'}">
-                    ${ui.toast.msg}
+                    ${esc(ui.toast.msg)}
                   </div>
                 </div>`
               : ''
@@ -1849,16 +2063,16 @@
                         <div class="font-bold text-sm text-stone-900">Fundar Nova Aliança</div>
                         <p class="text-stone-600">Escolha o nome e a sigla (Tag de até 4 letras) da sua Aliança para desbloquear bônus permanentes de produção, ataque e comércio.</p>
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          <input id="allianceNameIn" type="text" maxlength="24" placeholder="Nome da Aliança" value="${ui.allianceNameDraft}" class="sm:col-span-2 px-3 py-2 rounded-lg border border-stone-300 font-semibold" />
-                          <input id="allianceTagIn" type="text" maxlength="4" placeholder="TAG (ex: SPQR)" value="${ui.allianceTagDraft}" class="px-3 py-2 rounded-lg border border-stone-300 font-mono font-bold uppercase" />
+                          <input id="allianceNameIn" type="text" maxlength="24" placeholder="Nome da Aliança" value="${esc(ui.allianceNameDraft)}" class="sm:col-span-2 px-3 py-2 rounded-lg border border-stone-300 font-semibold" />
+                          <input id="allianceTagIn" type="text" maxlength="4" placeholder="TAG (ex: SPQR)" value="${esc(ui.allianceTagDraft)}" class="px-3 py-2 rounded-lg border border-stone-300 font-mono font-bold uppercase" />
                         </div>
                         <button id="btnCreateAlliance" class="w-full py-2.5 rounded-xl bg-sky-700 hover:bg-sky-600 text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer">${svgIcon('nav_alliance', 'w-4 h-4')}<span>Fundar Aliança</span></button>
                       </div>`
                     : `<div class="p-4 rounded-xl bg-gradient-to-br from-sky-900 to-indigo-950 text-white space-y-3">
                         <div class="flex items-center justify-between">
                           <div>
-                            <span class="text-xs font-mono text-sky-300">[${al.tag}]</span>
-                            <h3 class="text-lg font-black">${al.name}</h3>
+                            <span class="text-xs font-mono text-sky-300">[${esc(al.tag)}]</span>
+                            <h3 class="text-lg font-black">${esc(al.name)}</h3>
                           </div>
                           <span class="px-3 py-1 rounded-full bg-amber-400 text-stone-950 font-black text-xs">Nível ${al.level}</span>
                         </div>
@@ -2253,7 +2467,7 @@
         // ABA CENTRO DA ALDEIA (24 TERRENOS)
         // ====================================================================
         if (ui.tab === 'center') {
-          const slot = v.slots.find((s) => s.id === ui.selectedSlotId) || v.slots[0];
+          const slot = effectiveSlot(v, v.slots.find((s) => s.id === ui.selectedSlotId) || v.slots[0]);
           const isOccupied = slot.buildingType !== null;
           return `
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -2263,11 +2477,12 @@
                   ${v.slots
                     .map((s) => {
                       const sel = s.id === slot.id;
-                      if (!s.buildingType) {
+                      const es = effectiveSlot(v, s);
+                      if (!es.buildingType) {
                         return `<button data-slot="${s.id}" class="slot-btn aspect-square rounded-xl border-2 border-dashed p-1.5 flex flex-col items-center justify-center text-center cursor-pointer ${sel ? 'bg-amber-50 border-amber-500 text-amber-900' : 'bg-stone-100 border-stone-300 text-stone-500'}"><span class="text-base leading-none">+</span><span class="text-[10px] font-bold">Vazio #${s.id}</span></button>`;
                       }
-                      const c = BUILDING_CONFIG[s.buildingType];
-                      return `<button data-slot="${s.id}" class="slot-btn aspect-square rounded-xl bg-gradient-to-br ${c.grad} border-2 p-1.5 text-white flex flex-col items-center justify-between text-center cursor-pointer ${sel ? 'ring-4 ring-amber-400' : ''}"><span class="text-[9px] font-bold self-end bg-black/30 px-1 rounded">Nv.${s.level}</span><span class="text-[11px] font-bold leading-tight">${c.name}</span><span class="text-[8px] opacity-75">#${s.id}</span></button>`;
+                      const c = BUILDING_CONFIG[es.buildingType];
+                      return `<button data-slot="${s.id}" class="slot-btn aspect-square rounded-xl bg-gradient-to-br ${c.grad} border-2 p-1.5 text-white flex flex-col items-center justify-between text-center cursor-pointer ${sel ? 'ring-4 ring-amber-400' : ''}"><span class="text-[9px] font-bold self-end bg-black/30 px-1 rounded">Nv.${s.level}${es.level > s.level ? '→' + es.level : ''}</span><span class="text-[11px] font-bold leading-tight">${c.name}</span><span class="text-[8px] opacity-75">#${s.id}</span></button>`;
                     })
                     .join('')}
                 </div>
@@ -2282,8 +2497,21 @@
                         const sec = bldSec(slot.buildingType, nextLvl, cap.speedMult);
                         const ok = slot.level < MAX_BUILDING_LEVEL && canAfford(v.resources, cost) && v.queue.length < MAX_QUEUE_SIZE;
                         return `
-                          <h3 class="font-bold text-lg text-stone-900">${c.name} (Nv.${slot.level})</h3>
+                          <h3 class="font-bold text-lg text-stone-900">${c.name} (Nv.${slot.builtLevel}${slot.level > slot.builtLevel ? ` → ${slot.level} na fila` : ''})</h3>
                           <p class="text-xs text-stone-600">${c.desc}</p>
+                          ${
+                            slot.buildingType === 'city_wall'
+                              ? (() => {
+                                  const cur = getWallEffects(slot.builtLevel);
+                                  const nx = getWallEffects(Math.min(MAX_BUILDING_LEVEL, slot.builtLevel + 1));
+                                  return `<div class="text-xs bg-stone-100 p-3 rounded-xl border border-stone-300 space-y-1">
+                                    <div>Agora (Nv.${cur.lvl}): <strong>+${cur.pct}% defesa • +${cur.flat} base • -${cur.loot}% perdas</strong></div>
+                                    <div>Próximo (Nv.${nx.lvl}): <strong class="text-emerald-700">+${nx.pct}% defesa • +${nx.flat} base • -${nx.loot}% perdas</strong></div>
+                                    <div>Defesa total da aldeia: <strong>${getVillageDefense(v).power}</strong></div>
+                                  </div>`;
+                                })()
+                              : ''
+                          }
                           <div class="text-xs bg-stone-50 p-3 rounded-xl border border-stone-200 space-y-1">
                             <div>Custo Nv.${nextLvl}: <strong>${cost.wood} Mad • ${cost.clay} Bar • ${cost.iron} Fer • ${cost.crop} Cer</strong></div>
                             <div>Tempo: <strong>${fmtTime(sec)}</strong></div>
@@ -2317,17 +2545,18 @@
         // ====================================================================
         const f = v.fields.find((x) => x.id === ui.selectedFieldId) || v.fields[0];
         const fCfg = FIELD_CONFIG[f.type];
-        const nextLvl = Math.min(MAX_FIELD_LEVEL, f.level + 1);
+        const effLvl = effectiveFieldLevel(v, f);
+        const nextLvl = Math.min(MAX_FIELD_LEVEL, effLvl + 1);
         const cost = fieldCost(f.type, nextLvl);
         const sec = fieldSec(f.type, nextLvl, cap.speedMult);
-        const canUp = f.level < MAX_FIELD_LEVEL && canAfford(v.resources, cost) && v.queue.length < MAX_QUEUE_SIZE;
+        const canUp = effLvl < MAX_FIELD_LEVEL && canAfford(v.resources, cost) && v.queue.length < MAX_QUEUE_SIZE;
 
         return `
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             <div class="lg:col-span-7 space-y-4">
               <div class="bg-stone-50 rounded-2xl border border-stone-300 p-4 shadow-sm">
                 <div class="flex items-center justify-between mb-2">
-                  <h2 class="font-bold text-base text-stone-800">Campos de Recursos (${v.name})</h2>
+                  <h2 class="font-bold text-base text-stone-800">Campos de Recursos (${esc(v.name)})</h2>
                   <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900">Máx Nv.10</span>
                 </div>
                 <div class="relative w-full max-w-md mx-auto aspect-square rounded-full bg-gradient-to-b from-lime-800/20 via-emerald-800/15 to-amber-900/20 border-4 border-stone-300 my-2">
@@ -2373,7 +2602,7 @@
                     <h3 class="text-lg font-bold">${fCfg.fieldName}</h3>
                   </div>
                 </div>
-                <div class="text-2xl font-black">Nv.${f.level}</div>
+                <div class="text-2xl font-black">Nv.${f.level}${effLvl > f.level ? ` <span class="text-xs font-bold opacity-80">→ ${effLvl}</span>` : ''}</div>
               </div>
               <div class="p-4 space-y-3">
                 <div class="grid grid-cols-2 gap-2 text-xs bg-stone-50 p-3 rounded-xl border border-stone-200">
@@ -2385,7 +2614,7 @@
                   <div>Tempo de construção: <strong>${fmtTime(sec)}</strong></div>
                 </div>
                 <button id="btnUpgradeField" ${canUp ? '' : 'disabled'} class="w-full py-3 rounded-xl font-bold text-sm cursor-pointer ${canUp ? 'bg-amber-600 hover:bg-amber-500 text-white' : 'bg-stone-200 text-stone-400 cursor-not-allowed'}">
-                  ${f.level >= MAX_FIELD_LEVEL ? 'Nível Máximo' : `Evoluir para Nível ${nextLvl}`}
+                  ${effLvl >= MAX_FIELD_LEVEL ? 'Nível Máximo' : `Evoluir para Nível ${nextLvl}`}
                 </button>
               </div>
             </div>
@@ -2414,7 +2643,7 @@
           <div id="tileModalBg" class="fixed inset-0 z-50 bg-stone-950/70 flex items-center justify-center p-4">
             <div class="bg-white rounded-2xl max-w-md w-full border border-stone-300 shadow-2xl overflow-hidden">
               <div class="px-5 py-3.5 bg-stone-900 text-white flex items-center justify-between">
-                <div><span class="font-mono text-xs text-amber-300">(${t.x} | ${t.y}) • ${dist} campos</span><h3 class="font-bold text-base">${t.type === 'player_village' ? v.name : t.type === 'barbarian' ? t.barbarian.name : t.type === 'oasis' ? `Oásis (${t.oasis.label})` : `Vale Abandonado (${t.valley.label})`}</h3></div>
+                <div><span class="font-mono text-xs text-amber-300">(${t.x} | ${t.y}) • ${dist} campos</span><h3 class="font-bold text-base">${t.type === 'player_village' ? esc((state.villages.find((vl) => vl.x === t.x && vl.y === t.y) || v).name) : t.type === 'barbarian' ? t.barbarian.name : t.type === 'oasis' ? `Oásis (${t.oasis.label})` : `Vale Abandonado (${t.valley.label})`}</h3></div>
                 <button id="closeTileModal" class="text-stone-400 hover:text-white cursor-pointer">${svgIcon('cross', 'w-5 h-5')}</button>
               </div>
               <div class="p-5 space-y-3 text-xs">
@@ -2474,12 +2703,12 @@
                   ${
                     !isSupabaseConfigured
                       ? `<div class="font-bold text-amber-900 inline-flex items-center gap-1.5">${svgIcon('alert', 'w-4 h-4')}<span>Falta apenas colar a Publishable Key</span></div>
-                         <p class="text-stone-600">Abra o <code>index.html</code> e cole sua chave <code>sb_publishable_...</code> na linha 26.</p>`
+                         <p class="text-stone-600">Abra o arquivo e cole sua chave <code>sb_publishable_...</code> na constante da chave do Supabase, no início do script.</p>`
                       : cloud.user
                       ? `<div class="flex items-center justify-between">
                            <div>
                              <div class="font-bold text-emerald-900 inline-flex items-center gap-1.5">${svgIcon('cloud', 'w-4 h-4')}<span>Conta Conectada</span></div>
-                             <div class="text-emerald-700 font-semibold">${cloud.user.email}</div>
+                             <div class="text-emerald-700 font-semibold">${esc(cloud.user.email)}</div>
                              <div class="text-[11px] text-stone-500">Último sync: ${lastSyncStr}</div>
                            </div>
                            <button id="btnLogoutAccount" class="px-2.5 py-1.5 rounded-lg bg-red-100 hover:bg-red-200 text-red-800 font-bold cursor-pointer">Sair</button>
@@ -2490,8 +2719,8 @@
                          </div>`
                       : `<div class="font-bold text-stone-900 text-sm">Salvar progresso na nuvem (Grátis)</div>
                          <p class="text-stone-600">Entre com a mesma conta no PC e no celular para sincronizar sua aldeia automaticamente.</p>
-                         <input id="authEmailInput" type="email" autocomplete="email" placeholder="Seu e-mail" value="${ui.authEmail}" class="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs" />
-                         <input id="authPassInput" type="password" autocomplete="current-password" placeholder="Sua senha (mín. 6 caracteres)" value="${ui.authPassword}" class="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs" />
+                         <input id="authEmailInput" type="email" autocomplete="email" placeholder="Seu e-mail" value="${esc(ui.authEmail)}" class="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs" />
+                         <input id="authPassInput" type="password" autocomplete="current-password" placeholder="Sua senha (mín. 6 caracteres)" value="${esc(ui.authPassword)}" class="w-full px-3 py-2 rounded-lg border border-stone-300 text-xs" />
                          <div class="grid grid-cols-2 gap-2 pt-1">
                            <button id="btnEmailLogin" ${ui.authLoading ? 'disabled' : ''} class="py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold cursor-pointer">${ui.authLoading ? 'Aguarde...' : 'Entrar'}</button>
                            <button id="btnEmailSignUp" ${ui.authLoading ? 'disabled' : ''} class="py-2 rounded-lg bg-stone-800 hover:bg-stone-700 text-white font-bold cursor-pointer">Criar Conta</button>
@@ -2499,14 +2728,14 @@
                   }
                   ${
                     cloud.lastError
-                      ? `<div class="p-2 rounded-lg bg-red-100 border border-red-300 text-red-900 text-[11px] font-mono break-all">Detalhe: ${cloud.lastError}</div>`
+                      ? `<div class="p-2 rounded-lg bg-red-100 border border-red-300 text-red-900 text-[11px] font-mono break-all">Detalhe: ${esc(cloud.lastError)}</div>`
                       : ''
                   }
                 </div>
 
                 <div class="space-y-1.5">
                   <label class="font-bold text-stone-600 block">Backup Manual (Base64)</label>
-                  <textarea id="saveArea" rows="3" class="w-full rounded-lg border border-stone-300 p-2 font-mono text-[11px]">${ui.saveText}</textarea>
+                  <textarea id="saveArea" rows="3" class="w-full rounded-lg border border-stone-300 p-2 font-mono text-[11px]">${esc(ui.saveText)}</textarea>
                   <div class="grid grid-cols-2 gap-2">
                     <button id="btnCopySave" class="py-2 rounded-lg bg-stone-800 text-white font-bold cursor-pointer">Copiar Base64</button>
                     <button id="btnImportSave" class="py-2 rounded-lg bg-amber-600 text-white font-bold cursor-pointer">Importar Save</button>
@@ -2514,9 +2743,10 @@
                 </div>
 
                 <div class="pt-2 border-t border-stone-200 space-y-2">
+                  ${hasBackup() ? '<button id="btnRestoreBackup" class="w-full py-2 rounded-lg bg-sky-100 hover:bg-sky-200 border border-sky-300 text-sky-900 font-bold cursor-pointer">Restaurar último backup automático</button>' : ''}
                   <label class="font-bold text-stone-600 block">Nova Seed (Mapa 151×151)</label>
                   <div class="flex gap-2">
-                    <input id="seedInput" value="${state.worldSeed}" class="flex-1 px-2.5 py-1.5 rounded-lg border border-stone-300 font-mono font-bold uppercase" />
+                    <input id="seedInput" value="${esc(state.worldSeed)}" class="flex-1 px-2.5 py-1.5 rounded-lg border border-stone-300 font-mono font-bold uppercase" />
                     <button id="btnNewSeed" class="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-bold cursor-pointer">Gerar</button>
                   </div>
                 </div>
@@ -2792,7 +3022,8 @@
         if (upField) {
           upField.onclick = () => {
             const f = v.fields.find((x) => x.id === ui.selectedFieldId) || v.fields[0];
-            const nextLvl = f.level + 1;
+            const nextLvl = effectiveFieldLevel(v, f) + 1;
+            if (nextLvl > MAX_FIELD_LEVEL || v.queue.length >= MAX_QUEUE_SIZE) return;
             const cost = fieldCost(f.type, nextLvl);
             if (!canAfford(v.resources, cost)) return;
             const sec = fieldSec(f.type, nextLvl, cap.speedMult);
@@ -2817,7 +3048,8 @@
         const upBld = document.getElementById('btnUpgradeBld');
         if (upBld) {
           upBld.onclick = () => {
-            const s = v.slots.find((x) => x.id === ui.selectedSlotId) || v.slots[0];
+            const s = effectiveSlot(v, v.slots.find((x) => x.id === ui.selectedSlotId) || v.slots[0]);
+            if (!s.buildingType || s.level >= MAX_BUILDING_LEVEL || v.queue.length >= MAX_QUEUE_SIZE) return;
             const nextLvl = s.level + 1;
             const cost = bldCost(s.buildingType, nextLvl);
             if (!canAfford(v.resources, cost)) return;
@@ -2836,6 +3068,7 @@
           b.onclick = () => {
             const bt = b.dataset.build;
             const s = v.slots.find((x) => x.id === ui.selectedSlotId) || v.slots[0];
+            if (effectiveSlot(v, s).buildingType || !checkReqs(bt, v).canBuild || v.queue.length >= MAX_QUEUE_SIZE) return;
             const cost = bldCost(bt, 1);
             if (!canAfford(v.resources, cost)) return;
             const sec = bldSec(bt, 1, cap.speedMult);
@@ -2886,13 +3119,16 @@
             const barLvl = v.slots.filter((s) => s.buildingType === 'barracks').reduce((m, s) => Math.max(m, s.level), 0);
             const mult = Math.max(0.4, 1 - Math.max(0, barLvl - 1) * 0.03);
             const tNow = Date.now();
+            const trainStart = v.training
+              .filter((t) => UNIT_CONFIG[t.unitType] && UNIT_CONFIG[t.unitType].reqBuilding === cfg.reqBuilding)
+              .reduce((m, t) => Math.max(m, t.startedAt + t.count * Math.max(250, t.perUnitMs)), tNow);
             v.resources = subRes(v.resources, totalCost);
             v.training.push({
               id: `t_${tNow}_${Math.random()}`,
               unitType: u,
               count: qty,
               completedCount: 0,
-              startedAt: tNow,
+              startedAt: trainStart,
               perUnitMs: Math.max(1000, Math.round(cfg.trainSec * 1000 * mult)),
             });
             ui.trainQty[u] = 1;
@@ -2948,10 +3184,19 @@
         if (btnSettle) {
           btnSettle.onclick = () => {
             const t = ui.inspectedTile;
-            if (!t || t.type !== 'valley' || v.troops.settler < 3) return;
+            const alreadyVillage = state.villages.some((vl) => vl.x === t.x && vl.y === t.y);
+            const alreadySettling = state.marches.some(
+              (m) => m.mission === 'settle' && m.targetX === t.x && m.targetY === t.y
+            );
+            if (!t || t.type !== 'valley' || v.troops.settler < 3 || alreadyVillage || alreadySettling) {
+              if (alreadyVillage || alreadySettling) {
+                setToast('Este vale já possui uma aldeia ou uma expedição de colonização a caminho!', true);
+              }
+              return;
+            }
             const dist = Math.hypot(t.x - v.x, t.y - v.y);
             const travelMs = Math.max(4000, Math.round((Math.max(1, dist) / 10) * 3600000));
-            v.troops.settler -= 3;
+            v.troops.settler = Math.max(0, v.troops.settler - 3);
             state.marches.push({
               id: `m_${Date.now()}`,
               originVillageId: v.id,
@@ -3048,8 +3293,15 @@
           btnCopy.onclick = () => {
             const area = document.getElementById('saveArea');
             area.select();
-            document.execCommand('copy');
-            setToast('Save Base64 copiado!');
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(area.value).then(() => setToast('Save Base64 copiado!')).catch(() => {
+                document.execCommand('copy');
+                setToast('Save Base64 copiado!');
+              });
+            } else {
+              document.execCommand('copy');
+              setToast('Save Base64 copiado!');
+            }
           };
         }
 
@@ -3058,7 +3310,10 @@
           btnImp.onclick = () => {
             try {
               const raw = decodeURIComponent(escape(atob(document.getElementById('saveArea').value.trim())));
-              state = stepSimulation(JSON.parse(raw), Date.now()).state;
+              const imported = migrateState(JSON.parse(raw));
+              if (!imported) throw new Error('save inválido');
+              makeBackup();
+              state = stepSimulation(imported, Date.now()).state;
               const av = getActiveVillage();
               ui.mapCenter = { x: av.x, y: av.y };
               ui.showSave = false;
@@ -3070,10 +3325,30 @@
           };
         }
 
+        const btnRestore = document.getElementById('btnRestoreBackup');
+        if (btnRestore) {
+          btnRestore.onclick = () => {
+            try {
+              const bk = migrateState(JSON.parse(localStorage.getItem(STORAGE_KEY + '_backup')));
+              if (!bk) throw new Error('backup inválido');
+              state = stepSimulation(bk, Date.now()).state;
+              const av = getActiveVillage();
+              ui.mapCenter = { x: av.x, y: av.y };
+              ui.showSave = false;
+              saveNow();
+              setToast('Backup restaurado!');
+            } catch (_) {
+              setToast('Nenhum backup válido encontrado.', true);
+            }
+          };
+        }
+
         const btnSeed = document.getElementById('btnNewSeed');
         if (btnSeed) {
           btnSeed.onclick = () => {
             const sVal = document.getElementById('seedInput').value.trim().toUpperCase() || DEFAULT_SEED;
+            if (!window.confirm('Criar um novo mundo APAGA o progresso atual (e, se estiver conectado, o da nuvem será sobrescrito). Um backup local fica guardado e pode ser restaurado neste mesmo menu. Continuar?')) return;
+            makeBackup();
             state = createInitialState(sVal, 'Roma (Capital)');
             const spawnV = state.villages[0];
             ui = {
@@ -3100,6 +3375,14 @@
       }
 
       setInterval(() => {
+        try {
+          gameTick();
+        } catch (err) {
+          console.error('Erro no tick do jogo:', err);
+        }
+      }, 1000);
+
+      function gameTick() {
         const res = stepSimulation(state, Date.now());
         state = res.state;
         saveLocal();
@@ -3114,17 +3397,22 @@
           setToast(res.event.toast, res.event.sound === 'alert' || res.event.sound === 'defeat');
         } else if (!ui.showSave && !ui.inspectedTile && !isEditingForm) {
           render();
+        } else {
+          // Render pulado (modal aberto ou campo em edição): reaponta os handlers para o estado novo,
+          // senão eles agiriam sobre uma aldeia "velha" e a ação se perderia.
+          const av = getActiveVillage();
+          bindEvents(av, getCapacities(av), Date.now());
         }
-      }, 1000);
+      }
 
       setInterval(() => {
-        if (cloud.user) {
+        if (cloud.user && cloud.dirty) {
           pushCloudSave(false);
         }
       }, 60000);
 
       window.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden' && cloud.user) {
+        if (document.visibilityState === 'hidden' && cloud.user && cloud.dirty) {
           pushCloudSave(false);
         }
       });
@@ -3133,4 +3421,4 @@
     })();
   </script>
 </body>
-  </html>
+</html>
