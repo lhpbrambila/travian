@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Travian Idle v1.4.8 — Cloud Save (Supabase)</title>
+  <title>Travian Idle v1.5.0 — Cloud Save (Supabase)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -26,7 +26,7 @@
 
   <script>
     // ========================================================================
-    // TRAVIAN IDLE V1.4.8 — CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
+    // TRAVIAN IDLE V1.5.0 — CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
     // ========================================================================
     (function () {
       // Credenciais do Supabase configuradas:
@@ -189,7 +189,7 @@
         city_wall: {
           name: 'Muralha',
           tagline: 'Protege contra invasores',
-          desc: 'Fortifica a aldeia. Cada nível aumenta em 5% a defesa total, soma +10 de defesa base e reduz em 4% as perdas de recursos num saque (Nv.10: +50% defesa, +100 base, -40% perdas).',
+          desc: 'Envolve toda a aldeia, fora dos terrenos de construção. Cada nível aumenta em 5% a defesa total, soma +10 de defesa base e reduz em 4% as perdas de recursos num saque (Nv.10: +50% defesa, +100 base, -40% perdas).',
           baseCost: { wood: 120, clay: 200, iron: 80, crop: 30 },
           baseTime: 28,
           allowMultiple: false,
@@ -216,7 +216,6 @@
         'embassy',
         'barracks',
         'cranny',
-        'city_wall',
         'residence',
       ];
 
@@ -526,19 +525,30 @@
         }));
       }
 
+      // Terreno especial #25: a Muralha, que envolve a aldeia (fora dos 24 terrenos comuns)
+      const WALL_SLOT_ID = 25;
+
       function makeSlots() {
-        return Array.from({ length: 24 }, (_, idx) => ({
+        return Array.from({ length: 25 }, (_, idx) => ({
           id: idx + 1,
-          buildingType: idx === 0 ? 'main_building' : null,
+          buildingType: idx === 0 ? 'main_building' : idx === 24 ? 'city_wall' : null,
           level: idx === 0 ? 1 : 0,
         }));
       }
 
       function normalizeSlots(rawSlots) {
         const list = Array.isArray(rawSlots) ? rawSlots : [];
-        return Array.from({ length: 24 }, (_, idx) => {
+        // Saves da v1.4.8 podem ter a Muralha num terreno comum: ela passa para o anel da aldeia
+        const legacyWallLvl = list
+          .filter((s) => s && s.id <= 24 && s.buildingType === 'city_wall')
+          .reduce((m, s) => Math.max(m, Number(s.level) || 0), 0);
+        return Array.from({ length: 25 }, (_, idx) => {
           const id = idx + 1;
-          const found = list.find((s) => s && s.id === id) || list[idx];
+          const found = list.find((s) => s && s.id === id) || (idx < 24 ? list[idx] : null);
+          if (id === WALL_SLOT_ID) {
+            return { id, buildingType: 'city_wall', level: Math.max(legacyWallLvl, found ? Number(found.level) || 0 : 0) };
+          }
+          if (found && found.buildingType === 'city_wall') return { id, buildingType: null, level: 0 };
           if (found) {
             return {
               id,
@@ -765,7 +775,7 @@
       }
 
       // ======================================================================
-      // V1.4.8 — HELPERS: escape de HTML, fila efetiva, migração e conflito de saves
+      // V1.5.0 — HELPERS: escape de HTML, fila efetiva, migração e conflito de saves
       // ======================================================================
       let pushInFlight = false;
       let pushTimer = null;
@@ -856,9 +866,9 @@
               };
             }),
             slots: normalizeSlots(v.slots),
-            queue: (Array.isArray(v.queue) ? v.queue : []).filter(
-              (q) => q && typeof q.endsAt === 'number' && (q.kind === 'field' || (q.kind === 'building' && BUILDING_CONFIG[q.bType]))
-            ),
+            queue: (Array.isArray(v.queue) ? v.queue : [])
+              .filter((q) => q && typeof q.endsAt === 'number' && (q.kind === 'field' || (q.kind === 'building' && BUILDING_CONFIG[q.bType])))
+              .map((q) => (q.kind === 'building' && q.bType === 'city_wall' ? { ...q, targetId: WALL_SLOT_ID } : q)),
             troops: makeTroops(v.troops),
             training: (Array.isArray(v.training) ? v.training : []).filter((t) => t && UNIT_CONFIG[t.unitType] && n(t.count, 0) > 0),
           };
@@ -1706,6 +1716,765 @@
       // ======================================================================
       // RENDERIZAÇÃO DA INTERFACE
       // ======================================================================
+      // ======================================================================
+      // V1.5.0 — MAPA EM CANVAS (arrastar, zoom, marchas e caravanas animadas)
+      // ======================================================================
+      let mapCv = null;
+      let mapCtx = null;
+      let mapInteracting = false;
+      let mapLoopOn = false;
+      let mapHover = null;
+      let mapSeedNum = 0;
+      let mapCacheSeed = null;
+      const mapTileCache = new Map();
+      const MAP_ZMIN = 18;
+      const MAP_ZMAX = 120;
+
+      function mapHash2(x, y, s) {
+        let h = (Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ s) | 0;
+        h = Math.imul(h ^ (h >>> 13), 1274126177);
+        h ^= h >>> 16;
+        return (h >>> 0) / 4294967296;
+      }
+
+      function mapVNoise(x, y, scale, s) {
+        const fx = x / scale;
+        const fy = y / scale;
+        const ix = Math.floor(fx);
+        const iy = Math.floor(fy);
+        const tx = fx - ix;
+        const ty = fy - iy;
+        const sx = tx * tx * (3 - 2 * tx);
+        const sy = ty * ty * (3 - 2 * ty);
+        const a = mapHash2(ix, iy, s);
+        const b = mapHash2(ix + 1, iy, s);
+        const c = mapHash2(ix, iy + 1, s);
+        const d = mapHash2(ix + 1, iy + 1, s);
+        const top = a + (b - a) * sx;
+        const bot = c + (d - c) * sx;
+        return top + (bot - top) * sy;
+      }
+
+      function mapTileInfo(x, y) {
+        if (mapCacheSeed !== state.worldSeed) {
+          mapTileCache.clear();
+          mapCacheSeed = state.worldSeed;
+          mapSeedNum = hashSeed(state.worldSeed) | 0;
+        }
+        const k = (x + 200) * 1000 + (y + 200);
+        let e = mapTileCache.get(k);
+        if (!e) {
+          const s = mapSeedNum;
+          const n1 = mapVNoise(x, y, 9, s);
+          const n2 = mapVNoise(x, y, 3.5, s + 7);
+          const f = mapVNoise(x, y, 6, s + 31);
+          const hue = 92 + n1 * 28 - (f > 0.62 ? 10 : 0);
+          e = {
+            t: generateTile(state.worldSeed, x, y),
+            col: `hsl(${hue.toFixed(0)},${(38 + n2 * 14).toFixed(0)}%,${(30 + n1 * 10 + n2 * 5).toFixed(0)}%)`,
+            forest: f > 0.65,
+            rocky: f <= 0.65 && n2 > 0.72,
+            r: mapHash2(x, y, s + 99),
+            r2: mapHash2(x, y, s + 5),
+            r3: mapHash2(x, y, s + 17),
+          };
+          mapTileCache.set(k, e);
+        }
+        return e;
+      }
+
+      function mapZoomNow() {
+        return Math.max(MAP_ZMIN, Math.min(MAP_ZMAX, Number(ui.mapZoom) || 56));
+      }
+
+      let mapGlide = null;
+      const mapReduceMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+
+      function mapCalm() {
+        return !!(mapReduceMotion && mapReduceMotion.matches);
+      }
+
+      function mapGlideTo(x, y) {
+        if (mapCalm()) {
+          ui.mapCenter.x = x;
+          ui.mapCenter.y = y;
+          mapClampCenter();
+          mapGlide = null;
+          return;
+        }
+        mapGlide = { ref: ui.mapCenter, fx: ui.mapCenter.x, fy: ui.mapCenter.y, tx: x, ty: y, t0: performance.now(), dur: 450 };
+      }
+
+      function mapClampCenter() {
+        ui.mapCenter.x = Math.max(MAP_MIN, Math.min(MAP_MAX, ui.mapCenter.x));
+        ui.mapCenter.y = Math.max(MAP_MIN, Math.min(MAP_MAX, ui.mapCenter.y));
+      }
+
+      function mapZoomBy(factor, px, py) {
+        const host = mapCv && mapCv.parentElement;
+        const W = host ? host.clientWidth : 0;
+        const H = host ? host.clientHeight : 0;
+        const z = mapZoomNow();
+        const z2 = Math.max(MAP_ZMIN, Math.min(MAP_ZMAX, z * factor));
+        if (px === undefined || !W) {
+          ui.mapZoom = z2;
+          return;
+        }
+        const wx = ui.mapCenter.x + (px - W / 2) / z;
+        const wy = ui.mapCenter.y - (py - H / 2) / z;
+        ui.mapZoom = z2;
+        ui.mapCenter.x = wx - (px - W / 2) / z2;
+        ui.mapCenter.y = wy + (py - H / 2) / z2;
+        mapClampCenter();
+      }
+
+      function mapPickTile(px, py) {
+        const host = mapCv && mapCv.parentElement;
+        if (!host) return null;
+        const z = mapZoomNow();
+        const x = Math.round(ui.mapCenter.x + (px - host.clientWidth / 2) / z);
+        const y = Math.round(ui.mapCenter.y - (py - host.clientHeight / 2) / z);
+        if (x < MAP_MIN || x > MAP_MAX || y < MAP_MIN || y > MAP_MAX) return null;
+        return { x, y };
+      }
+
+      function mapOpenTile(t) {
+        const pv = state.villages.find((vl) => vl.x === t.x && vl.y === t.y);
+        ui.inspectedTile = pv ? { x: t.x, y: t.y, type: 'player_village' } : generateTile(state.worldSeed, t.x, t.y);
+        render();
+      }
+
+      function createMapCanvas() {
+        mapCv = document.createElement('canvas');
+        mapCv.id = 'mapCanvas';
+        mapCv.tabIndex = 0;
+        mapCv.setAttribute('aria-label', 'Mapa do mundo: arraste para mover, use a roda do mouse ou pinça para zoom');
+        mapCv.style.cssText = 'display:block;width:100%;height:100%;touch-action:none;cursor:grab;outline:none';
+        mapCtx = mapCv.getContext('2d');
+        const pointers = new Map();
+        let drag = null;
+        let pinch = null;
+
+        mapCv.addEventListener('pointerdown', (e) => {
+          mapGlide = null;
+          mapInteracting = true;
+          try {
+            mapCv.setPointerCapture(e.pointerId);
+          } catch (_) {}
+          pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
+          if (pointers.size === 1) {
+            drag = { sx: e.clientX, sy: e.clientY, cx: ui.mapCenter.x, cy: ui.mapCenter.y, moved: false };
+            mapCv.style.cursor = 'grabbing';
+          } else if (pointers.size === 2) {
+            drag = null;
+            const [a, b] = [...pointers.values()];
+            pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, z: mapZoomNow() };
+          }
+        });
+
+        mapCv.addEventListener('pointermove', (e) => {
+          if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
+          if (pinch && pointers.size >= 2) {
+            const [a, b] = [...pointers.values()];
+            const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+            ui.mapZoom = Math.max(MAP_ZMIN, Math.min(MAP_ZMAX, pinch.z * (d / pinch.d)));
+            return;
+          }
+          if (drag) {
+            const dx = e.clientX - drag.sx;
+            const dy = e.clientY - drag.sy;
+            if (!drag.moved && Math.hypot(dx, dy) > 5) drag.moved = true;
+            if (drag.moved) {
+              const z = mapZoomNow();
+              ui.mapCenter.x = drag.cx - dx / z;
+              ui.mapCenter.y = drag.cy + dy / z;
+              mapClampCenter();
+            }
+          }
+          if (e.pointerType === 'mouse') mapHover = mapPickTile(e.offsetX, e.offsetY);
+        });
+
+        const endPointer = (e) => {
+          const wasClick = drag && !drag.moved && e.type === 'pointerup' && !pinch;
+          pointers.delete(e.pointerId);
+          if (pointers.size < 2) pinch = null;
+          if (pointers.size === 0) {
+            drag = null;
+            mapInteracting = false;
+            mapCv.style.cursor = 'grab';
+          }
+          if (wasClick) {
+            const t = mapPickTile(e.offsetX, e.offsetY);
+            if (t) {
+              mapHover = t;
+              mapOpenTile(t);
+            }
+          }
+        };
+        mapCv.addEventListener('focus', () => {
+          mapCv.style.boxShadow = 'inset 0 0 0 3px #fbbf24';
+        });
+        mapCv.addEventListener('blur', () => {
+          mapCv.style.boxShadow = 'none';
+        });
+        mapCv.addEventListener('lostpointercapture', endPointer);
+        mapCv._reset = () => {
+          pointers.clear();
+          drag = null;
+          pinch = null;
+          mapInteracting = false;
+        };
+        window.addEventListener('blur', () => {
+          if (mapCv && mapCv._reset) mapCv._reset();
+        });
+        mapCv.addEventListener('pointerup', endPointer);
+        mapCv.addEventListener('pointercancel', endPointer);
+        mapCv.addEventListener('pointerleave', (e) => {
+          if (e.pointerType === 'mouse' && !drag) mapHover = null;
+        });
+        mapCv.addEventListener(
+          'wheel',
+          (e) => {
+            e.preventDefault();
+            mapGlide = null;
+            mapZoomBy(Math.exp(-e.deltaY * 0.0015), e.offsetX, e.offsetY);
+          },
+          { passive: false }
+        );
+        mapCv.addEventListener('keydown', (e) => {
+          mapGlide = null;
+          const step = 1;
+          const k = e.key;
+          if (k === 'ArrowLeft') ui.mapCenter.x -= step;
+          else if (k === 'ArrowRight') ui.mapCenter.x += step;
+          else if (k === 'ArrowUp') ui.mapCenter.y += step;
+          else if (k === 'ArrowDown') ui.mapCenter.y -= step;
+          else if (k === '+' || k === '=') mapZoomBy(1.2);
+          else if (k === '-') mapZoomBy(1 / 1.2);
+          else if (k === 'Enter' || k === ' ') {
+            e.preventDefault();
+            mapOpenTile({ x: Math.round(ui.mapCenter.x), y: Math.round(ui.mapCenter.y) });
+            return;
+          } else return;
+          mapClampCenter();
+          e.preventDefault();
+        });
+      }
+
+      function mapTree(ctx, x, y, s, dark) {
+        ctx.fillStyle = '#5b3a1e';
+        ctx.fillRect(x - s * 0.05, y + s * 0.22, s * 0.1, s * 0.2);
+        ctx.fillStyle = dark ? '#14532d' : '#166534';
+        ctx.beginPath();
+        ctx.moveTo(x, y - s * 0.5);
+        ctx.lineTo(x + s * 0.28, y + s * 0.28);
+        ctx.lineTo(x - s * 0.28, y + s * 0.28);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = dark ? '#166534' : '#15803d';
+        ctx.beginPath();
+        ctx.moveTo(x, y - s * 0.32);
+        ctx.lineTo(x + s * 0.22, y + s * 0.08);
+        ctx.lineTo(x - s * 0.22, y + s * 0.08);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      function mapDrawValley(ctx, e, sx, sy, z) {
+        const t = e.t;
+        const rare = t.valley && t.valley.rare;
+        ctx.fillStyle = rare ? 'hsl(46,68%,58%)' : e.col;
+        ctx.fillRect(sx, sy, z + 0.5, z + 0.5);
+        if (rare) {
+          if (z >= 26) {
+            ctx.strokeStyle = 'hsl(40,75%,38%)';
+            ctx.lineWidth = Math.max(1, z * 0.04);
+            for (let i = 0; i < 5; i++) {
+              const px = sx + z * (0.14 + i * 0.18);
+              ctx.beginPath();
+              ctx.moveTo(px, sy + z * 0.86);
+              ctx.lineTo(px + (i % 2 ? 1 : -1) * z * 0.04, sy + z * 0.34);
+              ctx.stroke();
+              ctx.fillStyle = 'hsl(42,80%,45%)';
+              ctx.beginPath();
+              ctx.ellipse(px + (i % 2 ? 1 : -1) * z * 0.04, sy + z * 0.3, z * 0.04, z * 0.09, 0, 0, 6.283);
+              ctx.fill();
+            }
+          }
+          if (z >= 46) {
+            ctx.fillStyle = 'rgba(60,40,0,.85)';
+            ctx.font = `800 ${Math.round(z * 0.17)}px Inter, sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.fillText(t.valley.label.indexOf('15') === 0 ? '15 cereais' : '9 cereais', sx + z / 2, sy + z * 0.2);
+          }
+          return;
+        }
+        if (e.forest && z >= 24) {
+          const n = z >= 60 ? 3 : 2;
+          for (let i = 0; i < n; i++) {
+            const ox = (i === 0 ? e.r : i === 1 ? e.r2 : e.r3) * 0.56 + 0.22;
+            const oy = ((i * 0.37 + e.r2) % 1) * 0.4 + 0.42;
+            mapTree(ctx, sx + z * ox, sy + z * oy, z * 0.55, i === 1);
+          }
+        } else if (e.rocky && z >= 22) {
+          for (let i = 0; i < 2; i++) {
+            const rx = sx + z * (0.28 + i * 0.36 + e.r * 0.1);
+            const ry = sy + z * (0.52 + ((i * 0.31 + e.r2) % 0.3));
+            ctx.fillStyle = '#6b7280';
+            ctx.beginPath();
+            ctx.ellipse(rx, ry, z * (0.17 - i * 0.03), z * 0.11, 0, 0, 6.283);
+            ctx.fill();
+            ctx.fillStyle = '#d1d5db';
+            ctx.beginPath();
+            ctx.ellipse(rx - z * 0.03, ry - z * 0.03, z * 0.1, z * 0.055, 0, 0, 6.283);
+            ctx.fill();
+          }
+        } else if (z >= 34 && e.r < 0.22) {
+          ctx.fillStyle = e.r2 < 0.5 ? '#fde68a' : '#fbcfe8';
+          for (let i = 0; i < 3; i++) {
+            ctx.beginPath();
+            ctx.arc(sx + z * (0.25 + ((e.r3 * (i + 1) * 1.7) % 0.5)), sy + z * (0.3 + ((e.r2 * (i + 2) * 1.3) % 0.45)), z * 0.035, 0, 6.283);
+            ctx.fill();
+          }
+        }
+      }
+
+      function mapDrawOasis(ctx, e, sx, sy, z, mine) {
+        const t = e.t;
+        ctx.fillStyle = e.col;
+        ctx.fillRect(sx, sy, z + 0.5, z + 0.5);
+        const cx = sx + z / 2;
+        const cy = sy + z * 0.58;
+        ctx.fillStyle = '#0e7490';
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, z * 0.36, z * 0.23, 0, 0, 6.283);
+        ctx.fill();
+        ctx.strokeStyle = '#a5f3fc';
+        ctx.lineWidth = Math.max(1, z * 0.03);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(165,243,252,.45)';
+        ctx.beginPath();
+        ctx.ellipse(cx - z * 0.06, cy - z * 0.03, z * 0.18, z * 0.09, 0, 0, 6.283);
+        ctx.fill();
+        if (z >= 24) {
+          for (const side of [-1, 1]) {
+            const bx = cx + side * z * 0.3;
+            const by = cy - z * 0.12;
+            ctx.strokeStyle = '#78350f';
+            ctx.lineWidth = Math.max(1.5, z * 0.05);
+            ctx.beginPath();
+            ctx.moveTo(bx, by + z * 0.12);
+            ctx.quadraticCurveTo(bx + side * z * 0.04, by - z * 0.1, bx, by - z * 0.28);
+            ctx.stroke();
+            ctx.strokeStyle = '#16a34a';
+            ctx.lineWidth = Math.max(1.5, z * 0.045);
+            for (const a of [-2.5, -1.9, -1.2, -0.6]) {
+              ctx.beginPath();
+              ctx.moveTo(bx, by - z * 0.28);
+              ctx.quadraticCurveTo(bx + Math.cos(a) * z * 0.14, by - z * 0.28 + Math.sin(a) * z * 0.14 - z * 0.04, bx + Math.cos(a) * z * 0.22, by - z * 0.28 + Math.sin(a) * z * 0.22 + z * 0.1);
+              ctx.stroke();
+            }
+          }
+        }
+        const col = { wood: '#22c55e', clay: '#f97316', iron: '#cbd5e1', crop: '#facc15' }[t.oasis.resource] || '#fff';
+        ctx.fillStyle = col;
+        ctx.strokeStyle = 'rgba(0,0,0,.6)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(sx + z * 0.82, sy + z * 0.18, z * 0.09, 0, 6.283);
+        ctx.fill();
+        ctx.stroke();
+        if (z >= 40) {
+          ctx.fillStyle = '#ecfeff';
+          ctx.font = `800 ${Math.round(z * 0.16)}px Inter, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.strokeStyle = 'rgba(0,0,0,.6)';
+          ctx.lineWidth = 3;
+          ctx.strokeText(`+${t.oasis.percent}%`, sx + z * 0.5, sy + z * 0.2);
+          ctx.fillText(`+${t.oasis.percent}%`, sx + z * 0.5, sy + z * 0.2);
+        }
+        if (mine) {
+          ctx.strokeStyle = '#fde68a';
+          ctx.lineWidth = Math.max(1.5, z * 0.05);
+          ctx.beginPath();
+          ctx.moveTo(sx + z * 0.14, sy + z * 0.9);
+          ctx.lineTo(sx + z * 0.14, sy + z * 0.5);
+          ctx.stroke();
+          ctx.fillStyle = '#f59e0b';
+          ctx.beginPath();
+          ctx.moveTo(sx + z * 0.14, sy + z * 0.5);
+          ctx.lineTo(sx + z * 0.34, sy + z * 0.58);
+          ctx.lineTo(sx + z * 0.14, sy + z * 0.66);
+          ctx.fill();
+        }
+      }
+
+      function mapDrawBarbarian(ctx, e, sx, sy, z, now) {
+        const b = e.t.barbarian;
+        ctx.fillStyle = '#3b2a22';
+        ctx.fillRect(sx, sy, z + 0.5, z + 0.5);
+        ctx.fillStyle = 'rgba(120,80,50,.28)';
+        ctx.beginPath();
+        ctx.ellipse(sx + z / 2, sy + z * 0.56, z * 0.44, z * 0.36, 0, 0, 6.283);
+        ctx.fill();
+        if (z >= 22) {
+          ctx.strokeStyle = '#8b5e34';
+          ctx.lineWidth = Math.max(1.5, z * 0.05);
+          for (let i = 0; i < 12; i++) {
+            const a = (i / 12) * 6.283;
+            const px = sx + z / 2 + Math.cos(a) * z * 0.4;
+            const py = sy + z * 0.56 + Math.sin(a) * z * 0.32;
+            ctx.beginPath();
+            ctx.moveTo(px, py + z * 0.05);
+            ctx.lineTo(px, py - z * 0.08);
+            ctx.stroke();
+          }
+        }
+        ctx.fillStyle = '#b91c1c';
+        ctx.beginPath();
+        ctx.moveTo(sx + z * 0.5, sy + z * 0.28);
+        ctx.lineTo(sx + z * 0.72, sy + z * 0.68);
+        ctx.lineTo(sx + z * 0.28, sy + z * 0.68);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#1c1917';
+        ctx.beginPath();
+        ctx.moveTo(sx + z * 0.5, sy + z * 0.5);
+        ctx.lineTo(sx + z * 0.57, sy + z * 0.68);
+        ctx.lineTo(sx + z * 0.43, sy + z * 0.68);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#d6d3d1';
+        ctx.lineWidth = Math.max(1, z * 0.025);
+        ctx.beginPath();
+        ctx.moveTo(sx + z * 0.5, sy + z * 0.28);
+        ctx.lineTo(sx + z * 0.5, sy + z * 0.14);
+        ctx.stroke();
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(sx + z * 0.5, sy + z * 0.14, z * 0.14, z * 0.08);
+        const regen = getRegen(state.barbarianStates || {}, e.t.x, e.t.y, now);
+        if (z >= 30) {
+          ctx.fillStyle = '#7f1d1d';
+          ctx.strokeStyle = '#fecaca';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(sx + z * 0.18, sy + z * 0.2, z * 0.13, 0, 6.283);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#fff';
+          ctx.font = `800 ${Math.round(z * 0.16)}px Inter, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText(String(b.level), sx + z * 0.18, sy + z * 0.255);
+        }
+        if (z >= 34) {
+          ctx.fillStyle = 'rgba(0,0,0,.55)';
+          ctx.fillRect(sx + z * 0.15, sy + z * 0.88, z * 0.7, Math.max(3, z * 0.05));
+          ctx.fillStyle = `hsl(${Math.round(regen * 120)},75%,50%)`;
+          ctx.fillRect(sx + z * 0.15, sy + z * 0.88, z * 0.7 * regen, Math.max(3, z * 0.05));
+        }
+      }
+
+      function mapDrawVillage(ctx, vl, sx, sy, z, active, now) {
+        ctx.fillStyle = '#7a6238';
+        ctx.fillRect(sx, sy, z + 0.5, z + 0.5);
+        ctx.fillStyle = 'rgba(253,230,138,.18)';
+        ctx.beginPath();
+        ctx.arc(sx + z / 2, sy + z / 2, z * 0.46, 0, 6.283);
+        ctx.fill();
+        const house = (hx, hy, w, h) => {
+          ctx.fillStyle = '#e7c98a';
+          ctx.fillRect(hx, hy, w, h);
+          ctx.fillStyle = '#9a3412';
+          ctx.beginPath();
+          ctx.moveTo(hx - w * 0.12, hy);
+          ctx.lineTo(hx + w / 2, hy - h * 0.6);
+          ctx.lineTo(hx + w * 1.12, hy);
+          ctx.closePath();
+          ctx.fill();
+        };
+        house(sx + z * 0.2, sy + z * 0.5, z * 0.26, z * 0.22);
+        house(sx + z * 0.54, sy + z * 0.54, z * 0.24, z * 0.2);
+        house(sx + z * 0.36, sy + z * 0.3, z * 0.28, z * 0.24);
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = Math.max(2, z * 0.05);
+        ctx.strokeRect(sx + 1, sy + 1, z - 2, z - 2);
+        if (active) {
+          const pulse = 0.5 + 0.5 * Math.sin(now / 350);
+          ctx.strokeStyle = `rgba(253,224,71,${0.35 + pulse * 0.5})`;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(sx - 2 - pulse * 2, sy - 2 - pulse * 2, z + 4 + pulse * 4, z + 4 + pulse * 4);
+        }
+        if (z >= 34) {
+          const label = String(vl.name).length > 16 ? String(vl.name).slice(0, 15) + '…' : String(vl.name);
+          ctx.font = `800 ${Math.max(10, Math.round(z * 0.19))}px Inter, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = 'rgba(0,0,0,.75)';
+          ctx.strokeText(label, sx + z / 2, sy - z * 0.06);
+          ctx.fillStyle = '#fef3c7';
+          ctx.fillText(label, sx + z / 2, sy - z * 0.06);
+        }
+      }
+
+      function mapDescribe(x, y, now) {
+        const v = getActiveVillage();
+        const dist = Math.hypot(x - v.x, y - v.y).toFixed(1);
+        const pv = state.villages.find((vl) => vl.x === x && vl.y === y);
+        if (pv) return `(${x}|${y}) • Sua aldeia "${pv.name}" • ${dist} campos`;
+        const t = mapTileInfo(x, y).t;
+        if (t.type === 'barbarian') {
+          const regen = Math.round(getRegen(state.barbarianStates || {}, x, y, now) * 100);
+          return `(${x}|${y}) • Bárbaros ${t.barbarian.name} • defesa ~${t.barbarian.defense} • recursos ${regen}% • ${dist} campos`;
+        }
+        if (t.type === 'oasis') {
+          const mine = state.villages.some((vl) => (vl.oases || []).includes(`${x},${y}`));
+          return `(${x}|${y}) • Oásis ${t.oasis.label}${mine ? ' (seu)' : ''} • ${dist} campos`;
+        }
+        return `(${x}|${y}) • Vale ${t.valley.label}${t.valley.rare ? ' (rico em cereal)' : ''} • ${dist} campos`;
+      }
+
+      function mapSetText(id, text) {
+        const el = document.getElementById(id);
+        if (el && el.textContent !== text) el.textContent = text;
+      }
+
+      function drawMap() {
+        const cv = mapCv;
+        const host = cv && cv.parentElement;
+        if (!host) return;
+        const dpr = window.devicePixelRatio || 1;
+        const W = host.clientWidth;
+        const H = host.clientHeight;
+        if (!W || !H) return;
+        if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+          cv.width = Math.round(W * dpr);
+          cv.height = Math.round(H * dpr);
+        }
+        const ctx = mapCtx;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (mapGlide) {
+          if (mapGlide.ref !== ui.mapCenter) {
+            mapGlide = null;
+          } else {
+            const k = Math.min(1, (performance.now() - mapGlide.t0) / mapGlide.dur);
+            const ease = 1 - Math.pow(1 - k, 3);
+            ui.mapCenter.x = mapGlide.fx + (mapGlide.tx - mapGlide.fx) * ease;
+            ui.mapCenter.y = mapGlide.fy + (mapGlide.ty - mapGlide.fy) * ease;
+            mapClampCenter();
+            if (k >= 1) mapGlide = null;
+          }
+        }
+        const z = mapZoomNow();
+        const camX = ui.mapCenter.x;
+        const camY = ui.mapCenter.y;
+        const now = Date.now();
+        const anim = mapCalm() ? 0 : now;
+        cv.dataset.zoom = z.toFixed(1);
+        cv.dataset.cx = camX.toFixed(2);
+        cv.dataset.cy = camY.toFixed(2);
+        const toSX = (x) => (x - camX) * z + W / 2;
+        const toSY = (y) => (camY - y) * z + H / 2;
+
+        ctx.fillStyle = '#10201a';
+        ctx.fillRect(0, 0, W, H);
+
+        const x0 = Math.max(MAP_MIN, Math.floor(camX - W / 2 / z) - 1);
+        const x1 = Math.min(MAP_MAX, Math.ceil(camX + W / 2 / z) + 1);
+        const y0 = Math.max(MAP_MIN, Math.floor(camY - H / 2 / z) - 1);
+        const y1 = Math.min(MAP_MAX, Math.ceil(camY + H / 2 / z) + 1);
+        const mineOases = new Set();
+        for (const vl of state.villages) for (const k of vl.oases || []) mineOases.add(k);
+        const vMap = new Map(state.villages.map((vl) => [`${vl.x},${vl.y}`, vl]));
+
+        ctx.textBaseline = 'alphabetic';
+        for (let y = y1; y >= y0; y--) {
+          for (let x = x0; x <= x1; x++) {
+            const sx = toSX(x - 0.5);
+            const sy = toSY(y + 0.5);
+            const e = mapTileInfo(x, y);
+            const pv = vMap.get(`${x},${y}`);
+            if (pv) mapDrawVillage(ctx, pv, sx, sy, z, pv.id === state.activeVillageId, anim);
+            else if (e.t.type === 'barbarian') mapDrawBarbarian(ctx, e, sx, sy, z, now);
+            else if (e.t.type === 'oasis') mapDrawOasis(ctx, e, sx, sy, z, mineOases.has(`${x},${y}`));
+            else mapDrawValley(ctx, e, sx, sy, z);
+            if (z >= 30) {
+              ctx.strokeStyle = 'rgba(0,0,0,.10)';
+              ctx.lineWidth = 1;
+              ctx.strokeRect(sx + 0.5, sy + 0.5, z, z);
+            }
+            if (z >= 70) {
+              ctx.fillStyle = 'rgba(255,255,255,.42)';
+              ctx.font = `600 ${Math.round(z * 0.11)}px "JetBrains Mono", monospace`;
+              ctx.textAlign = 'left';
+              ctx.fillText(`${x}|${y}`, sx + 3, sy + z * 0.13 + 2);
+            }
+          }
+        }
+
+        // borda do mundo
+        ctx.strokeStyle = 'rgba(251,191,36,.7)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(toSX(MAP_MIN - 0.5), toSY(MAP_MAX + 0.5), (MAP_MAX - MAP_MIN + 1) * z, (MAP_MAX - MAP_MIN + 1) * z);
+
+        // caravanas (dourado)
+        for (const c of state.tradeCaravans || []) {
+          const a = state.villages.find((vl) => vl.id === c.fromVillageId);
+          const b = state.villages.find((vl) => vl.id === c.toVillageId);
+          if (!a || !b) continue;
+          mapDrawRoute(ctx, toSX(a.x), toSY(a.y), toSX(b.x), toSY(b.y), (now - c.departedAt) / Math.max(1, c.arrivesAt - c.departedAt), '#facc15', anim, z, 'cart', c.arrivesAt - now);
+        }
+        // marchas (vermelho = saque, azul-água = oásis, dourado = colonização)
+        for (const m of state.marches || []) {
+          const o = state.villages.find((vl) => vl.id === m.originVillageId);
+          if (!o) continue;
+          const ret = m.status === 'returning';
+          const ax = ret ? m.targetX : o.x;
+          const ay = ret ? m.targetY : o.y;
+          const bx = ret ? o.x : m.targetX;
+          const by = ret ? o.y : m.targetY;
+          const col = m.mission === 'raid' ? '#f87171' : m.mission === 'oasis' ? '#2dd4bf' : '#fbbf24';
+          mapDrawRoute(ctx, toSX(ax), toSY(ay), toSX(bx), toSY(by), (now - m.departedAt) / Math.max(1, m.arrivesAt - m.departedAt), col, anim, z, 'army', m.arrivesAt - now);
+        }
+        // invasões a caminho: anel vermelho pulsando na aldeia alvo
+        for (const a of state.incomingAttacks || []) {
+          const tv = state.villages.find((vl) => vl.id === a.targetVillageId);
+          if (!tv) continue;
+          const p = 0.5 + 0.5 * Math.sin(anim / 180);
+          ctx.strokeStyle = `rgba(239,68,68,${0.45 + p * 0.5})`;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(toSX(tv.x), toSY(tv.y), z * (0.62 + p * 0.22), 0, 6.283);
+          ctx.stroke();
+          ctx.fillStyle = '#ef4444';
+          ctx.font = `900 ${Math.round(z * 0.3)}px Inter, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText('!', toSX(tv.x), toSY(tv.y) - z * 0.72);
+        }
+
+        // seleção e passagem do mouse
+        const sel = ui.inspectedTile;
+        for (const [t, color, lw] of [[mapHover, 'rgba(255,255,255,.9)', 2], [sel, '#fbbf24', 3]]) {
+          if (!t) continue;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lw;
+          ctx.strokeRect(toSX(t.x - 0.5) + 1, toSY(t.y + 0.5) + 1, z - 2, z - 2);
+        }
+
+        // vinheta suave
+        const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.45, W / 2, H / 2, Math.max(W, H) * 0.75);
+        g.addColorStop(0, 'rgba(0,0,0,0)');
+        g.addColorStop(1, 'rgba(0,0,0,.28)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, W, H);
+
+        // bússola
+        ctx.fillStyle = 'rgba(0,0,0,.45)';
+        ctx.beginPath();
+        ctx.arc(W - 26, 26, 17, 0, 6.283);
+        ctx.fill();
+        ctx.fillStyle = '#fde68a';
+        ctx.font = '800 11px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('N', W - 26, 22);
+        ctx.beginPath();
+        ctx.moveTo(W - 26, 25);
+        ctx.lineTo(W - 31, 36);
+        ctx.lineTo(W - 21, 36);
+        ctx.closePath();
+        ctx.fill();
+
+        // textos e radar (DOM)
+        mapSetText('mapCoords', `${Math.round(camX)} | ${Math.round(camY)}`);
+        const hv = mapHover || (sel && typeof sel.x === 'number' ? sel : null);
+        mapSetText('mapInfo', hv ? mapDescribe(hv.x, hv.y, now) : 'Arraste para mover • roda do mouse ou pinça para zoom • toque/clique num quadrante para ver detalhes.');
+        const rm = document.getElementById('radarMarker');
+        if (rm) {
+          const span = MAP_MAX - MAP_MIN;
+          rm.style.left = ((camX - MAP_MIN) / span) * 100 + '%';
+          rm.style.top = ((MAP_MAX - camY) / span) * 100 + '%';
+          rm.style.width = Math.max(8, (W / z / span) * 100 * 1) + '%';
+          rm.style.height = Math.max(8, (H / z / span) * 100 * 1) + '%';
+          rm.style.minWidth = '8px';
+          rm.style.minHeight = '8px';
+        }
+      }
+
+      function mapDrawRoute(ctx, ax, ay, bx, by, p, color, now, z, kind, remainMs) {
+        const pr = Math.max(0, Math.min(1, p));
+        ctx.save();
+        ctx.setLineDash(kind === 'cart' ? [3, 6] : [10, 7]);
+        ctx.lineDashOffset = -now / 55;
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.85;
+        ctx.lineWidth = Math.max(2, z * 0.05);
+        ctx.shadowColor = 'rgba(0,0,0,.6)';
+        ctx.shadowBlur = 4;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+        ctx.restore();
+        const px = ax + (bx - ax) * pr;
+        const py = ay + (by - ay) * pr;
+        const ang = Math.atan2(by - ay, bx - ax);
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(ang);
+        const s = Math.max(7, z * 0.2);
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 10;
+        ctx.fillStyle = color;
+        ctx.strokeStyle = 'rgba(0,0,0,.7)';
+        ctx.lineWidth = 1.5;
+        if (kind === 'cart') {
+          ctx.fillRect(-s * 0.7, -s * 0.45, s * 1.4, s * 0.9);
+          ctx.strokeRect(-s * 0.7, -s * 0.45, s * 1.4, s * 0.9);
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(s, 0);
+          ctx.lineTo(-s * 0.7, -s * 0.7);
+          ctx.lineTo(-s * 0.35, 0);
+          ctx.lineTo(-s * 0.7, s * 0.7);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.restore();
+        if (z >= 30) {
+          const label = fmtTime(Math.max(0, Math.ceil(remainMs / 1000)));
+          ctx.font = `800 ${Math.max(10, Math.round(z * 0.17))}px "JetBrains Mono", monospace`;
+          ctx.textAlign = 'center';
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = 'rgba(0,0,0,.8)';
+          ctx.strokeText(label, px, py - Math.max(12, z * 0.26));
+          ctx.fillStyle = '#fff';
+          ctx.fillText(label, px, py - Math.max(12, z * 0.26));
+        }
+      }
+
+      function startMapLoop() {
+        if (mapLoopOn) return;
+        mapLoopOn = true;
+        const frame = () => {
+          try {
+            if (ui.tab === 'map' && mapCv && mapCv.isConnected) drawMap();
+          } catch (err) {
+            console.error('Erro ao desenhar o mapa:', err);
+          }
+          requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      }
+
+      function attachMapCanvas() {
+        const host = document.getElementById('mapCanvasHost');
+        if (!host) return;
+        if (!mapCv) createMapCanvas();
+        host.appendChild(mapCv);
+        startMapLoop();
+        drawMap();
+      }
+
       function render() {
         const prevCatalog = document.getElementById('buildingCatalogList');
         if (prevCatalog) {
@@ -1748,7 +2517,7 @@
             <div class="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2 min-w-0">
-                  <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.4.8</span>
+                  <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.5.0</span>
                   ${
                     state.alliance
                       ? `<span class="px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200 text-[11px] font-extrabold">[${esc(state.alliance.tag)}] Nv.${Number(state.alliance.level) || 1}</span>`
@@ -1873,6 +2642,7 @@
           window.scrollTo(0, prevWinScrollY);
         }
 
+        attachMapCanvas();
         bindEvents(v, cap, now);
       }
 
@@ -2158,49 +2928,6 @@
         if (ui.tab === 'map') {
           const cx = ui.mapCenter.x;
           const cy = ui.mapCenter.y;
-          let gridHtml = '';
-          for (let r = 0; r < VIEWPORT_SIZE; r++) {
-            const ty = cy + (3 - r);
-            for (let c = 0; c < VIEWPORT_SIZE; c++) {
-              const tx = cx + (c - 3);
-              if (tx < MAP_MIN || tx > MAP_MAX || ty < MAP_MIN || ty > MAP_MAX) {
-                gridHtml += `<div class="rounded-lg bg-stone-300/60 border border-stone-300 flex items-center justify-center text-[10px] text-stone-400">—</div>`;
-                continue;
-              }
-              const pv = state.villages.find((vl) => vl.x === tx && vl.y === ty);
-              const tile = pv ? { x: tx, y: ty, type: 'player_village' } : generateTile(state.worldSeed, tx, ty);
-              const regenPct = tile.type === 'barbarian' ? Math.round(getRegen(state.barbarianStates, tx, ty, now) * 100) : 100;
-              let cls = 'bg-emerald-100 hover:bg-emerald-200 border-emerald-300 text-emerald-950';
-              let iconName = 'map_valley';
-              let sub = 'Vale';
-              if (tile.type === 'player_village') {
-                cls = 'bg-gradient-to-br from-amber-500 to-amber-700 border-amber-300 text-white ring-2 ring-amber-400';
-                iconName = 'map_village';
-                sub = 'Aldeia';
-              } else if (tile.type === 'barbarian') {
-                cls = 'bg-gradient-to-br from-red-700 to-red-950 border-red-500 text-red-50';
-                iconName = 'map_barbarian';
-                sub = `Nv.${tile.barbarian.level} (${regenPct}%)`;
-              } else if (tile.type === 'oasis') {
-                cls = 'bg-gradient-to-br from-teal-600 to-cyan-900 border-teal-400 text-teal-50';
-                iconName = 'map_oasis';
-                sub = `+${tile.oasis.percent}%`;
-              } else if (tile.valley && tile.valley.rare) {
-                cls = 'bg-gradient-to-br from-lime-200 to-amber-200 border-amber-500 text-stone-900';
-                iconName = 'crop';
-                sub = tile.valley.label;
-              }
-
-              gridHtml += `
-                <button data-tile="${tx},${ty}" class="map-tile rounded-lg border p-1 flex flex-col items-center justify-between text-center transition-transform hover:scale-105 cursor-pointer ${cls}">
-                  <span class="text-[8px] font-mono opacity-80 leading-none">${tx}|${ty}</span>
-                  ${svgIcon(iconName, 'w-4 h-4 sm:w-5 sm:h-5')}
-                  <span class="text-[7px] sm:text-[8px] font-extrabold leading-none truncate w-full">${sub}</span>
-                </button>
-              `;
-            }
-          }
-
           const radarLeft = ((cx - MAP_MIN) / (MAP_MAX - MAP_MIN)) * 100;
           const radarTop = ((MAP_MAX - cy) / (MAP_MAX - MAP_MIN)) * 100;
 
@@ -2209,24 +2936,17 @@
               <div class="lg:col-span-7 bg-stone-50 rounded-2xl border border-stone-300 p-4 shadow-sm space-y-3">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h2 class="font-bold text-stone-800 text-base">Mapa 151×151 (${cx} | ${cy})</h2>
-                    <p class="text-xs text-stone-500">Sua aldeia em (${v.x}|${v.y}) • Janela local 7×7</p>
+                    <h2 class="font-bold text-stone-800 text-base">Mapa 151×151 (<span id="mapCoords">${Math.round(cx)} | ${Math.round(cy)}</span>)</h2>
+                    <p class="text-xs text-stone-500">Sua aldeia em (${v.x}|${v.y}) • arraste para mover, roda ou pinça para zoom</p>
                   </div>
                   <div class="flex items-center gap-1">
-                    <button id="mapHome" class="px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">${svgIcon('locate', 'w-3.5 h-3.5')}<span>Minha Aldeia</span></button>
+                    <button id="mapZoomOut" aria-label="Diminuir zoom" class="w-8 h-8 rounded-lg bg-stone-200 hover:bg-stone-300 text-stone-800 text-base font-black cursor-pointer">−</button><button id="mapZoomIn" aria-label="Aumentar zoom" class="w-8 h-8 rounded-lg bg-stone-200 hover:bg-stone-300 text-stone-800 text-base font-black cursor-pointer">+</button><button id="mapHome" class="px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">${svgIcon('locate', 'w-3.5 h-3.5')}<span>Minha Aldeia</span></button>
                   </div>
                 </div>
 
-                <div class="flex flex-col items-center gap-2">
-                  <button data-move="0,1" class="map-move w-full max-w-md py-1.5 rounded-lg bg-stone-200 hover:bg-stone-300 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer">${svgIcon('arrow_up', 'w-3.5 h-3.5')}<span>Norte (+Y)</span></button>
-                  <div class="flex items-center gap-1.5 w-full justify-center">
-                    <button data-move="-1,0" class="map-move p-2 rounded-lg bg-stone-200 hover:bg-stone-300 text-xs font-bold cursor-pointer">${svgIcon('arrow_left', 'w-4 h-4')}</button>
-                    <div class="grid grid-cols-7 gap-1 sm:gap-1.5 w-full max-w-md aspect-square bg-emerald-950/15 p-1.5 rounded-xl border border-stone-300">
-                      ${gridHtml}
-                    </div>
-                    <button data-move="1,0" class="map-move p-2 rounded-lg bg-stone-200 hover:bg-stone-300 text-xs font-bold cursor-pointer">${svgIcon('arrow_right', 'w-4 h-4')}</button>
-                  </div>
-                  <button data-move="0,-1" class="map-move w-full max-w-md py-1.5 rounded-lg bg-stone-200 hover:bg-stone-300 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer">${svgIcon('arrow_down', 'w-3.5 h-3.5')}<span>Sul (-Y)</span></button>
+                <div class="space-y-2">
+                  <div id="mapCanvasHost" class="relative w-full rounded-xl overflow-hidden border border-stone-400 bg-stone-900 shadow-inner" style="height:clamp(320px,62vh,580px)"></div>
+                  <div id="mapInfo" class="text-xs text-stone-600 min-h-[2.4em] leading-snug" aria-live="polite"></div>
                 </div>
               </div>
 
@@ -2246,7 +2966,7 @@
                         return `<div style="left:${l}%;top:${t}%" class="absolute -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-amber-200 pointer-events-none"></div>`;
                       })
                       .join('')}
-                    <div style="left:${radarLeft}%;top:${radarTop}%" class="absolute -translate-x-1/2 -translate-y-1/2 w-4 h-4 border-2 border-emerald-400 bg-emerald-400/20 pointer-events-none"></div>
+                    <div id="radarMarker" style="left:${radarLeft}%;top:${radarTop}%" class="absolute -translate-x-1/2 -translate-y-1/2 w-4 h-4 border-2 border-emerald-400 bg-emerald-400/20 pointer-events-none"></div>
                   </div>
                   <p class="text-[11px] text-stone-500">Clique em qualquer ponto do radar para navegar pelo mapa de 151×151.</p>
                 </div>
@@ -2258,6 +2978,13 @@
                     <div class="p-2 rounded-lg bg-red-50 border border-red-200 inline-flex items-center gap-1.5">${svgIcon('map_barbarian', 'w-4 h-4 text-red-800')}<span>Bárbaros (IA)</span></div>
                     <div class="p-2 rounded-lg bg-teal-50 border border-teal-200 inline-flex items-center gap-1.5">${svgIcon('map_oasis', 'w-4 h-4 text-teal-800')}<span>Oásis (+25%/+50%)</span></div>
                     <div class="p-2 rounded-lg bg-lime-50 border border-lime-300 inline-flex items-center gap-1.5">${svgIcon('crop', 'w-4 h-4 text-amber-700')}<span>Vales / 9-15 Cereais</span></div>
+                  </div>
+                  <div class="space-y-1 pt-1 text-[11px] text-stone-600">
+                    <div class="flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-dashed border-red-400"></span>Saque (ida e volta)</div>
+                    <div class="flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-dashed border-teal-400"></span>Conquista de oásis</div>
+                    <div class="flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-dashed border-amber-400"></span>Colonização</div>
+                    <div class="flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-dotted border-yellow-500"></span>Caravana do mercado</div>
+                    <div class="flex items-center gap-2"><span class="inline-block w-3 h-3 rounded-full border-2 border-red-500"></span>Aldeia sob ataque</div>
                   </div>
                 </div>
               </div>
@@ -2469,12 +3196,45 @@
         if (ui.tab === 'center') {
           const slot = effectiveSlot(v, v.slots.find((s) => s.id === ui.selectedSlotId) || v.slots[0]);
           const isOccupied = slot.buildingType !== null;
+
+          // --- Anel da Muralha (desenhado em volta dos terrenos) ---
+          const wallEs = effectiveSlot(v, v.slots.find((s) => s.id === WALL_SLOT_ID));
+          const wallBuilt = wallEs.builtLevel;
+          const wallQueued = wallEs.level > wallEs.builtLevel;
+          const wallSel = ui.selectedSlotId === WALL_SLOT_ID;
+          const wTh = wallBuilt === 0 ? 22 : 24 + wallBuilt * 2;
+          const wTier = wallBuilt <= 3 ? { base: '#9a7448', line: '#6b4a28' } : wallBuilt <= 7 ? { base: '#a8a29e', line: '#78716c' } : { base: '#6f6963', line: '#3f3a36' };
+          const wallLabel = wallBuilt === 0 ? (wallQueued ? 'Muralha em obras…' : 'Muralha — sem proteção (toque para construir)') : `Muralha Nv.${wallBuilt}${wallQueued ? ' → ' + wallEs.level : ''} • +${getWallEffects(wallBuilt).pct}% defesa`;
+          const wallBg = (deg) =>
+            wallBuilt === 0
+              ? 'background:rgba(168,162,158,.14);border:2px dashed #a8a29e;'
+              : `background:repeating-linear-gradient(${deg}deg,${wTier.base} 0 16px,${wTier.line} 16px 18px);box-shadow:inset 0 2px 0 rgba(255,255,255,.28),inset 0 -3px 0 rgba(0,0,0,.35);`;
+          const barCls = `slot-btn absolute cursor-pointer ${wallSel ? 'ring-2 ring-amber-400 z-20' : 'z-0'} ${wallQueued ? 'animate-pulse' : ''}`;
+          const wallBars = `
+            <button data-slot="${WALL_SLOT_ID}" class="${barCls} left-0 right-0 top-0 flex items-center justify-center text-[10px] font-bold ${wallBuilt === 0 ? 'text-stone-600' : 'text-white'} rounded-t-xl" style="height:${wTh}px;${wallBg(90)}text-shadow:0 1px 2px rgba(0,0,0,.6)" title="Muralha">${wallLabel}</button>
+            <button data-slot="${WALL_SLOT_ID}" class="${barCls} left-0 right-0 bottom-0 rounded-b-xl" style="height:${wTh}px;${wallBg(90)}" title="Muralha" aria-label="Muralha"></button>
+            <button data-slot="${WALL_SLOT_ID}" class="${barCls} left-0" style="top:${wTh}px;bottom:${wTh}px;width:${wTh}px;${wallBg(0)}" title="Muralha" aria-label="Muralha"></button>
+            <button data-slot="${WALL_SLOT_ID}" class="${barCls} right-0" style="top:${wTh}px;bottom:${wTh}px;width:${wTh}px;${wallBg(0)}" title="Muralha" aria-label="Muralha"></button>
+            ${
+              wallBuilt >= 4
+                ? [['left', 'top'], ['right', 'top'], ['left', 'bottom'], ['right', 'bottom']]
+                    .map(([h, vv]) => `<span class="absolute z-20 pointer-events-none rounded-md" style="${h}:-5px;${vv}:-5px;width:${wTh + 10}px;height:${wTh + 10}px;background:${wTier.line};border:3px solid ${wTier.base};box-shadow:0 2px 4px rgba(0,0,0,.45)"></span>`)
+                    .join('')
+                : ''
+            }
+            ${wallBuilt >= 7 ? `<span class="absolute z-20 pointer-events-none left-1/2 bottom-0 -translate-x-1/2" style="width:56px;height:${wTh}px;background:#2b211a;border:3px solid ${wTier.base};border-bottom:0;border-radius:28px 28px 0 0"></span>` : ''}
+          `;
+
           return `
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
               <div class="lg:col-span-7 bg-stone-50 rounded-2xl border border-stone-300 p-4 shadow-sm">
-                <h2 class="font-bold text-base text-stone-800 mb-3">Centro da Aldeia (24 Terrenos)</h2>
-                <div class="grid grid-cols-4 sm:grid-cols-6 gap-2">
+                <h2 class="font-bold text-base text-stone-800">Centro da Aldeia (24 Terrenos)</h2>
+                <p class="text-[11px] text-stone-500 mb-3">A Muralha envolve a aldeia: toque na borda para ${wallBuilt === 0 ? 'construí-la' : 'evoluí-la'}.</p>
+                <div class="relative mx-auto w-full" style="padding:${wTh}px;max-width:680px">
+                  ${wallBars}
+                  <div class="relative z-10 grid grid-cols-4 sm:grid-cols-6 gap-2 rounded-lg p-2" style="background:linear-gradient(180deg,#ecfccb55,#fef3c755)">
                   ${v.slots
+                    .filter((s) => s.id !== WALL_SLOT_ID)
                     .map((s) => {
                       const sel = s.id === slot.id;
                       const es = effectiveSlot(v, s);
@@ -2485,6 +3245,7 @@
                       return `<button data-slot="${s.id}" class="slot-btn aspect-square rounded-xl bg-gradient-to-br ${c.grad} border-2 p-1.5 text-white flex flex-col items-center justify-between text-center cursor-pointer ${sel ? 'ring-4 ring-amber-400' : ''}"><span class="text-[9px] font-bold self-end bg-black/30 px-1 rounded">Nv.${s.level}${es.level > s.level ? '→' + es.level : ''}</span><span class="text-[11px] font-bold leading-tight">${c.name}</span><span class="text-[8px] opacity-75">#${s.id}</span></button>`;
                     })
                     .join('')}
+                  </div>
                 </div>
               </div>
               <div class="lg:col-span-5 bg-white rounded-2xl border border-stone-300 p-4 shadow-sm space-y-3">
@@ -2495,7 +3256,7 @@
                         const nextLvl = Math.min(MAX_BUILDING_LEVEL, slot.level + 1);
                         const cost = bldCost(slot.buildingType, nextLvl);
                         const sec = bldSec(slot.buildingType, nextLvl, cap.speedMult);
-                        const ok = slot.level < MAX_BUILDING_LEVEL && canAfford(v.resources, cost) && v.queue.length < MAX_QUEUE_SIZE;
+                        const ok = slot.level < MAX_BUILDING_LEVEL && canAfford(v.resources, cost) && v.queue.length < MAX_QUEUE_SIZE && (slot.buildingType !== 'city_wall' || slot.level > 0 || checkReqs('city_wall', v).unlocked);
                         return `
                           <h3 class="font-bold text-lg text-stone-900">${c.name} (Nv.${slot.builtLevel}${slot.level > slot.builtLevel ? ` → ${slot.level} na fila` : ''})</h3>
                           <p class="text-xs text-stone-600">${c.desc}</p>
@@ -2506,8 +3267,15 @@
                                   const nx = getWallEffects(Math.min(MAX_BUILDING_LEVEL, slot.builtLevel + 1));
                                   return `<div class="text-xs bg-stone-100 p-3 rounded-xl border border-stone-300 space-y-1">
                                     <div>Agora (Nv.${cur.lvl}): <strong>+${cur.pct}% defesa • +${cur.flat} base • -${cur.loot}% perdas</strong></div>
-                                    <div>Próximo (Nv.${nx.lvl}): <strong class="text-emerald-700">+${nx.pct}% defesa • +${nx.flat} base • -${nx.loot}% perdas</strong></div>
+                                    ${cur.lvl >= 10 ? '<div class="text-emerald-700 font-bold">Nível máximo atingido</div>' : `<div>Próximo (Nv.${nx.lvl}): <strong class="text-emerald-700">+${nx.pct}% defesa • +${nx.flat} base • -${nx.loot}% perdas</strong></div>`}
                                     <div>Defesa total da aldeia: <strong>${getVillageDefense(v).power}</strong></div>
+                                    ${
+                                      slot.level === 0
+                                        ? checkReqs('city_wall', v)
+                                            .reqStatus.map((rq) => `<div class="font-semibold inline-flex items-center gap-1 mr-2 ${rq.ok ? 'text-emerald-700' : 'text-red-700'}">${svgIcon(rq.ok ? 'check' : 'cross', 'w-3 h-3')}<span>${rq.label}</span></div>`)
+                                            .join('')
+                                        : ''
+                                    }
                                   </div>`;
                                 })()
                               : ''
@@ -2516,7 +3284,7 @@
                             <div>Custo Nv.${nextLvl}: <strong>${cost.wood} Mad • ${cost.clay} Bar • ${cost.iron} Fer • ${cost.crop} Cer</strong></div>
                             <div>Tempo: <strong>${fmtTime(sec)}</strong></div>
                           </div>
-                          <button id="btnUpgradeBld" ${ok ? '' : 'disabled'} class="w-full py-2.5 rounded-xl font-bold text-xs cursor-pointer ${ok ? 'bg-amber-600 hover:bg-amber-500 text-white' : 'bg-stone-200 text-stone-400 cursor-not-allowed'}">Evoluir para Nível ${nextLvl}</button>
+                          <button id="btnUpgradeBld" ${ok ? '' : 'disabled'} class="w-full py-2.5 rounded-xl font-bold text-xs cursor-pointer ${ok ? 'bg-amber-600 hover:bg-amber-500 text-white' : 'bg-stone-200 text-stone-400 cursor-not-allowed'}">${slot.buildingType === 'city_wall' && slot.level === 0 ? 'Construir Muralha' : `Evoluir para Nível ${nextLvl}`}</button>
                         `;
                       })()
                     : `<h3 class="font-bold text-base text-stone-900 mb-2">Construir no Terreno #${slot.id}</h3>
@@ -3050,6 +3818,7 @@
           upBld.onclick = () => {
             const s = effectiveSlot(v, v.slots.find((x) => x.id === ui.selectedSlotId) || v.slots[0]);
             if (!s.buildingType || s.level >= MAX_BUILDING_LEVEL || v.queue.length >= MAX_QUEUE_SIZE) return;
+            if (s.buildingType === 'city_wall' && s.level === 0 && !checkReqs('city_wall', v).unlocked) return;
             const nextLvl = s.level + 1;
             const cost = bldCost(s.buildingType, nextLvl);
             if (!canAfford(v.resources, cost)) return;
@@ -3138,23 +3907,19 @@
           };
         });
 
-        // Eventos do Mapa
-        document.querySelectorAll('.map-move').forEach((b) => {
-          b.onclick = () => {
-            const [dx, dy] = b.dataset.move.split(',').map(Number);
-            ui.mapCenter.x = Math.max(MAP_MIN, Math.min(MAP_MAX, ui.mapCenter.x + dx));
-            ui.mapCenter.y = Math.max(MAP_MIN, Math.min(MAP_MAX, ui.mapCenter.y + dy));
-            render();
-          };
-        });
-
+        // Eventos do Mapa (o canvas cuida do arrastar, zoom e cliques)
         const mapHome = document.getElementById('mapHome');
         if (mapHome) {
           mapHome.onclick = () => {
-            ui.mapCenter = { x: v.x, y: v.y };
+            mapGlideTo(v.x, v.y);
             render();
           };
         }
+
+        const zIn = document.getElementById('mapZoomIn');
+        const zOut = document.getElementById('mapZoomOut');
+        if (zIn) zIn.onclick = () => mapZoomBy(1.25);
+        if (zOut) zOut.onclick = () => mapZoomBy(1 / 1.25);
 
         const radarBox = document.getElementById('radarBox');
         if (radarBox) {
@@ -3162,20 +3927,10 @@
             const rect = radarBox.getBoundingClientRect();
             const rx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
             const ry = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-            ui.mapCenter.x = Math.round(MAP_MIN + rx * (MAP_MAX - MAP_MIN));
-            ui.mapCenter.y = Math.round(MAP_MAX - ry * (MAP_MAX - MAP_MIN));
+            mapGlideTo(Math.round(MAP_MIN + rx * (MAP_MAX - MAP_MIN)), Math.round(MAP_MAX - ry * (MAP_MAX - MAP_MIN)));
             render();
           };
         }
-
-        document.querySelectorAll('.map-tile').forEach((b) => {
-          b.onclick = () => {
-            const [tx, ty] = b.dataset.tile.split(',').map(Number);
-            const pv = state.villages.find((vl) => vl.x === tx && vl.y === ty);
-            ui.inspectedTile = pv ? { x: tx, y: ty, type: 'player_village' } : generateTile(state.worldSeed, tx, ty);
-            render();
-          };
-        });
 
         const closeTile = document.getElementById('closeTileModal');
         if (closeTile) closeTile.onclick = () => { ui.inspectedTile = null; render(); };
@@ -3395,7 +4150,7 @@
         if (res.event && res.event.toast) {
           sfx.play(state.soundEnabled, res.event.sound);
           setToast(res.event.toast, res.event.sound === 'alert' || res.event.sound === 'defeat');
-        } else if (!ui.showSave && !ui.inspectedTile && !isEditingForm) {
+        } else if (!ui.showSave && !ui.inspectedTile && !isEditingForm && !mapInteracting) {
           render();
         } else {
           // Render pulado (modal aberto ou campo em edição): reaponta os handlers para o estado novo,
