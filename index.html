@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Travian Idle v1.5.1 — Cloud Save (Supabase)</title>
+  <title>Travian Idle v1.6.0 — Cloud Save (Supabase)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -45,7 +45,7 @@
 
   <script>
     // ========================================================================
-    // TRAVIAN IDLE V1.5.1 — CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
+    // TRAVIAN IDLE V1.6.0 — BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
     // ========================================================================
     (function () {
       // Credenciais do Supabase configuradas:
@@ -689,7 +689,112 @@
         };
       }
 
+      // ======================================================================
+      // BIOMAS (V1.6.0): regiões coerentes do mapa, derivadas só da seed e das coordenadas.
+      // Efeitos: produção da aldeia, defesa da aldeia e força/saque dos inimigos no terreno.
+      // ======================================================================
+      const RES_PT = { wood: 'Madeira', clay: 'Barro', iron: 'Ferro', crop: 'Cereal' };
+      const BIOMES = {
+        plains: {
+          id: 'plains', label: 'Planície', prod: { crop: 10 }, def: 0, foeDef: 1, foeLoot: 1,
+          hue: 98, hv: 22, sat: 38, lig: 30, mini: '#7cb342',
+          scene: { g: ['#9ccc65', '#6fa84a', '#4f8a3a'], tuft: '#3f7d2c', dots: ['#fde68a', '#fecaca', '#ffffff', '#bfdbfe'], extra: null },
+        },
+        forest: {
+          id: 'forest', label: 'Floresta', prod: { wood: 15, iron: -5 }, def: 5, foeDef: 1.05, foeLoot: 1,
+          hue: 128, hv: 14, sat: 38, lig: 22, mini: '#1b5e2a',
+          scene: { g: ['#6faa5a', '#4d8a42', '#366b33'], tuft: '#1f5a2a', dots: ['#fde68a', '#bbf7d0', '#ffffff'], extra: 'tree' },
+        },
+        hills: {
+          id: 'hills', label: 'Colinas', prod: { clay: 15, wood: -5 }, def: 5, foeDef: 1, foeLoot: 1.05,
+          hue: 76, hv: 16, sat: 40, lig: 33, mini: '#b5a642',
+          scene: { g: ['#b5c96b', '#8fae52', '#6d9040'], tuft: '#5d7a2e', dots: ['#fde68a', '#fbcfe8', '#ffffff'], extra: 'mound' },
+        },
+        mountain: {
+          id: 'mountain', label: 'Montanha', prod: { iron: 15, crop: -10 }, def: 10, foeDef: 1.15, foeLoot: 1.15,
+          hue: 215, hv: 10, sat: 10, lig: 36, mini: '#7d8590',
+          scene: { g: ['#a8b3a0', '#85957f', '#66765f'], tuft: '#5b6b57', dots: ['#e5e7eb', '#cbd5e1', '#9ca3af'], extra: 'rock' },
+        },
+        swamp: {
+          id: 'swamp', label: 'Pântano', prod: { clay: 10, crop: -5 }, def: -5, foeDef: 1.1, foeLoot: 1.2,
+          hue: 165, hv: 14, sat: 30, lig: 25, mini: '#3e6a5e',
+          scene: { g: ['#8fa67a', '#6a8662', '#4b6a4f'], tuft: '#365a3f', dots: ['#bae6fd', '#d9f99d', '#ffffff'], extra: 'puddle' },
+        },
+        desert: {
+          id: 'desert', label: 'Deserto', prod: { iron: 10, wood: -10, crop: -5 }, def: 0, foeDef: 0.9, foeLoot: 1.1,
+          hue: 38, hv: 8, sat: 52, lig: 50, mini: '#cfae6a',
+          scene: { g: ['#e6cf93', '#d2b573', '#b89654'], tuft: '#a67c3a', dots: ['#fde68a', '#fcd9a0', '#f5e1b0'], extra: 'dune' },
+        },
+      };
+      const BIOME_FRIENDLY = ['plains', 'forest', 'hills'];
+
+      function biomeHash(ix, iy, s) {
+        let h = (Math.imul(ix | 0, 374761393) + Math.imul(iy | 0, 668265263) + Math.imul(s | 0, 2147483647)) | 0;
+        h = Math.imul(h ^ (h >>> 13), 1274126177);
+        h ^= h >>> 16;
+        return (h >>> 0) / 4294967296;
+      }
+
+      function biomeNoise(x, y, sc, s) {
+        const gx = x / sc;
+        const gy = y / sc;
+        const ix = Math.floor(gx);
+        const iy = Math.floor(gy);
+        let fx = gx - ix;
+        let fy = gy - iy;
+        fx = fx * fx * (3 - 2 * fx);
+        fy = fy * fy * (3 - 2 * fy);
+        const a = biomeHash(ix, iy, s);
+        const b = biomeHash(ix + 1, iy, s);
+        const c = biomeHash(ix, iy + 1, s);
+        const d = biomeHash(ix + 1, iy + 1, s);
+        const t = a + (b - a) * fx;
+        return t + (c + (d - c) * fx - t) * fy;
+      }
+
+      let biomeCacheSeed = null;
+      let biomeSeedNum = 0;
+      const biomeCache = new Map();
+
+      function biomeAt(worldSeed, x, y) {
+        const seed = String(worldSeed || '').trim().toUpperCase();
+        if (seed !== biomeCacheSeed) {
+          biomeCache.clear();
+          biomeCacheSeed = seed;
+          biomeSeedNum = hashSeed(seed) | 0;
+        }
+        const k = (x + 400) * 1000 + (y + 400);
+        let id = biomeCache.get(k);
+        if (!id) {
+          const s = biomeSeedNum;
+          const e = 0.65 * biomeNoise(x, y, 18, s + 11) + 0.35 * biomeNoise(x, y, 8, s + 112);
+          const m = 0.65 * biomeNoise(x, y, 18, s + 977) + 0.35 * biomeNoise(x, y, 8, s + 1078);
+          id = e >= 0.7 ? 'mountain' : e >= 0.6 ? 'hills' : m < 0.32 ? 'desert' : m >= 0.68 ? 'swamp' : m >= 0.54 ? 'forest' : 'plains';
+          biomeCache.set(k, id);
+        }
+        return id;
+      }
+
+      function biomeOfVillage(village, worldSeed) {
+        const seed = worldSeed || (typeof state === 'object' && state && state.worldSeed) || DEFAULT_SEED;
+        return BIOMES[biomeAt(seed, village.x, village.y)];
+      }
+
       function generateTile(worldSeed, x, y) {
+        const t = generateTileBase(worldSeed, x, y);
+        const b = BIOMES[biomeAt(worldSeed, x, y)];
+        t.biome = b.id;
+        if (t.type === 'barbarian' && t.barbarian) {
+          const br = t.barbarian;
+          br.defense = Math.round(br.defense * b.foeDef);
+          for (const k of ['wood', 'clay', 'iron', 'crop']) br.loot[k] = Math.round(br.loot[k] * b.foeLoot);
+        } else if (t.type === 'oasis' && t.oasis) {
+          t.oasis.defMult = b.foeDef;
+        }
+        return t;
+      }
+
+      function generateTileBase(worldSeed, x, y) {
         const rng = mulberry32(hashSeed(`${worldSeed.trim().toUpperCase()}|${x}|${y}`));
         const roll = rng();
         const dist = Math.hypot(x, y);
@@ -748,10 +853,21 @@
 
       function getSpawnCoords(seed) {
         const rng = mulberry32(hashSeed(`${seed.trim().toUpperCase()}|PLAYER_SPAWN`));
-        return {
-          x: Math.floor(rng() * 111) - 55,
-          y: Math.floor(rng() * 111) - 55,
-        };
+        const x0 = Math.floor(rng() * 111) - 55;
+        const y0 = Math.floor(rng() * 111) - 55;
+        // a capital nasce em Planície, Floresta ou Colinas (o ponto sorteado, ou o mais próximo que seja)
+        for (let r = 0; r <= 14; r++) {
+          for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+              if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+              const x = x0 + dx;
+              const y = y0 + dy;
+              if (Math.abs(x) > 70 || Math.abs(y) > 70) continue;
+              if (BIOME_FRIENDLY.includes(biomeAt(seed, x, y))) return { x, y };
+            }
+          }
+        }
+        return { x: x0, y: y0 };
       }
 
       function createVillage(id, name, x, y, dist) {
@@ -948,16 +1064,19 @@
         return { lvl: l, pct: l * 5, flat: l * 10, loot: l * 4 };
       }
 
-      function getVillageDefense(village) {
+      function getVillageDefense(village, worldSeed) {
         const wallLvl = (village.slots || []).reduce(
           (m, s) => (s && s.buildingType === 'city_wall' && s.level > 0 ? Math.max(m, s.level) : m),
           0
         );
         const w = getWallEffects(wallLvl);
+        const bio = biomeOfVillage(village, worldSeed);
         let raw = 40 + w.flat;
         for (const u of UNIT_ORDER) raw += (village.troops[u] || 0) * UNIT_CONFIG[u].def;
         return {
-          power: Math.round(raw * (1 + w.pct / 100)),
+          power: Math.round(raw * (1 + w.pct / 100) * (1 + bio.def / 100)),
+          biomeId: bio.id,
+          biomePct: bio.def,
           wallLvl: w.lvl,
           wallPct: w.pct,
           lootReduction: w.loot / 100,
@@ -1007,6 +1126,8 @@
         }
         const alBonus = getAllianceBonuses(alliance).prodPct;
         const bonus = { wood: alBonus, clay: alBonus, iron: alBonus, crop: alBonus };
+        const biomeProd = BIOMES[biomeAt(worldSeed, village.x, village.y)].prod;
+        for (const k of Object.keys(biomeProd)) bonus[k] += biomeProd[k];
         for (const key of village.oases || []) {
           const [ox, oy] = key.split(',').map(Number);
           const tile = generateTile(worldSeed, ox, oy);
@@ -1266,7 +1387,7 @@
               tile.type === 'barbarian' && tile.barbarian
                 ? Math.max(20, Math.round(tile.barbarian.defense * regen))
                 : tile.type === 'oasis' && tile.oasis
-                ? 70 + tile.oasis.wildlifeLevel * 55
+                ? Math.round((70 + tile.oasis.wildlifeLevel * 55) * (tile.oasis.defMult || 1))
                 : 60;
 
             const ratio = atkPow / Math.max(1, defPow);
@@ -1315,7 +1436,7 @@
               title: `${m.targetName} (${m.targetX}|${m.targetY})`,
               kind: 'battle',
               outcome: won ? 'victory' : 'defeat',
-              info: `Ataque ${atkPow} vs Defesa ${defPow}. Saque: +${loot.wood} Mad, +${loot.clay} Bar, +${loot.iron} Fer, +${loot.crop} Cer${oasisMsg}`,
+              info: `Ataque ${atkPow} vs Defesa ${defPow}. Saque: +${loot.wood} Mad, +${loot.clay} Bar, +${loot.iron} Fer, +${loot.crop} Cer${oasisMsg} • Terreno: ${BIOMES[tile.biome || 'plains'].label}`,
             });
             event = {
               sound: won ? 'victory' : 'defeat',
@@ -1351,7 +1472,7 @@
             cloud.dirty = true;
             const tv = villages.find((v) => v.id === a.targetVillageId) || villages[0];
             const cap = getCapacities(tv);
-            const dInfo = getVillageDefense(tv);
+            const dInfo = getVillageDefense(tv, prev.worldSeed);
             const defPow = dInfo.power;
             const won = defPow >= a.atkPower;
             if (!won) {
@@ -1787,12 +1908,15 @@
           const n1 = mapVNoise(x, y, 9, s);
           const n2 = mapVNoise(x, y, 3.5, s + 7);
           const f = mapVNoise(x, y, 6, s + 31);
-          const hue = 92 + n1 * 28 - (f > 0.62 ? 10 : 0);
+          const tl = generateTile(state.worldSeed, x, y);
+          const bd = BIOMES[tl.biome];
+          const hue = bd.hue + (n1 - 0.5) * bd.hv * 2;
           e = {
-            t: generateTile(state.worldSeed, x, y),
-            col: `hsl(${hue.toFixed(0)},${(38 + n2 * 14).toFixed(0)}%,${(30 + n1 * 10 + n2 * 5).toFixed(0)}%)`,
-            forest: f > 0.65,
-            rocky: f <= 0.65 && n2 > 0.72,
+            t: tl,
+            biome: bd.id,
+            col: `hsl(${hue.toFixed(0)},${(bd.sat + n2 * 12).toFixed(0)}%,${(bd.lig + n1 * 8 + n2 * 4).toFixed(0)}%)`,
+            forest: bd.id === 'forest' ? f > 0.18 : bd.id === 'plains' && f > 0.82,
+            rocky: (bd.id === 'hills' && n2 > 0.62) || (bd.id === 'plains' && f <= 0.82 && n2 > 0.85),
             r: mapHash2(x, y, s + 99),
             r2: mapHash2(x, y, s + 5),
             r3: mapHash2(x, y, s + 17),
@@ -2028,7 +2152,83 @@
           }
           return;
         }
-        if (e.forest && z >= 24) {
+        if (e.biome === 'mountain' && z >= 18) {
+          const nPk = z >= 46 ? 2 : 1;
+          for (let i = 0; i < nPk; i++) {
+            const bx = sx + z * (nPk === 1 ? 0.5 : i ? 0.7 : 0.34 + e.r * 0.06);
+            const by = sy + z * 0.84;
+            const h = z * (0.46 + (i ? e.r2 : e.r3) * 0.2);
+            const w = h * 0.95;
+            ctx.fillStyle = '#6b7280';
+            ctx.beginPath();
+            ctx.moveTo(bx - w / 2, by);
+            ctx.lineTo(bx, by - h);
+            ctx.lineTo(bx + w / 2, by);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = '#4b5563';
+            ctx.beginPath();
+            ctx.moveTo(bx, by - h);
+            ctx.lineTo(bx + w / 2, by);
+            ctx.lineTo(bx + w * 0.08, by);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = '#f3f4f6';
+            ctx.beginPath();
+            ctx.moveTo(bx, by - h);
+            ctx.lineTo(bx + w * 0.17, by - h * 0.62);
+            ctx.lineTo(bx - w * 0.17, by - h * 0.62);
+            ctx.closePath();
+            ctx.fill();
+          }
+        } else if (e.biome === 'swamp' && z >= 18) {
+          ctx.fillStyle = 'rgba(56,130,160,.55)';
+          for (let i = 0; i < 2; i++) {
+            ctx.beginPath();
+            ctx.ellipse(sx + z * (0.3 + i * 0.38 + e.r * 0.08), sy + z * (0.4 + i * 0.28 + e.r2 * 0.08), z * (0.2 + e.r3 * 0.08), z * 0.1, 0, 0, 6.283);
+            ctx.fill();
+          }
+          if (z >= 34) {
+            ctx.strokeStyle = '#a3b18a';
+            ctx.lineWidth = Math.max(1, z * 0.025);
+            for (let i = 0; i < 4; i++) {
+              const rx = sx + z * (0.2 + ((e.r * (i + 1) * 2.3) % 0.6));
+              const ry = sy + z * (0.55 + ((e.r2 * (i + 2) * 1.7) % 0.3));
+              ctx.beginPath();
+              ctx.moveTo(rx, ry);
+              ctx.lineTo(rx + z * 0.02, ry - z * 0.2);
+              ctx.stroke();
+              ctx.fillStyle = '#6b4f2a';
+              ctx.fillRect(rx - z * 0.012, ry - z * 0.26, z * 0.05, z * 0.08);
+            }
+          }
+        } else if (e.biome === 'desert' && z >= 18) {
+          ctx.strokeStyle = 'rgba(140,95,40,.42)';
+          ctx.lineWidth = Math.max(1, z * 0.03);
+          for (let i = 0; i < 2; i++) {
+            const dy = sy + z * (0.4 + i * 0.28 + e.r2 * 0.08);
+            ctx.beginPath();
+            ctx.moveTo(sx + z * 0.14, dy);
+            ctx.quadraticCurveTo(sx + z * (0.4 + e.r * 0.1), dy - z * 0.16, sx + z * 0.86, dy);
+            ctx.stroke();
+          }
+          if (z >= 34 && e.r < 0.3) {
+            const cx = sx + z * (0.3 + e.r2 * 0.4);
+            const cy = sy + z * 0.82;
+            ctx.fillStyle = '#4d7c0f';
+            ctx.fillRect(cx - z * 0.03, cy - z * 0.3, z * 0.06, z * 0.3);
+            ctx.fillRect(cx - z * 0.11, cy - z * 0.2, z * 0.08, z * 0.04);
+            ctx.fillRect(cx - z * 0.11, cy - z * 0.26, z * 0.04, z * 0.1);
+            ctx.fillRect(cx + z * 0.03, cy - z * 0.14, z * 0.08, z * 0.04);
+          }
+        } else if (e.biome === 'hills' && z >= 22 && !e.rocky) {
+          ctx.fillStyle = 'rgba(255,255,255,.13)';
+          for (let i = 0; i < 2; i++) {
+            ctx.beginPath();
+            ctx.ellipse(sx + z * (0.32 + i * 0.36), sy + z * (0.62 + i * 0.1 + e.r2 * 0.06), z * 0.28, z * 0.14, 0, Math.PI, 0);
+            ctx.fill();
+          }
+        } else if (e.forest && z >= 24) {
           const n = z >= 60 ? 3 : 2;
           for (let i = 0; i < n; i++) {
             const ox = (i === 0 ? e.r : i === 1 ? e.r2 : e.r3) * 0.56 + 0.22;
@@ -2239,17 +2439,18 @@
         const v = getActiveVillage();
         const dist = Math.hypot(x - v.x, y - v.y).toFixed(1);
         const pv = state.villages.find((vl) => vl.x === x && vl.y === y);
-        if (pv) return `(${x}|${y}) • Sua aldeia "${pv.name}" • ${dist} campos`;
+        const bl = BIOMES[biomeAt(state.worldSeed, x, y)].label;
+        if (pv) return `(${x}|${y}) • Sua aldeia "${pv.name}" • ${bl} • ${dist} campos`;
         const t = mapTileInfo(x, y).t;
         if (t.type === 'barbarian') {
           const regen = Math.round(getRegen(state.barbarianStates || {}, x, y, now) * 100);
-          return `(${x}|${y}) • Bárbaros ${t.barbarian.name} • defesa ~${t.barbarian.defense} • recursos ${regen}% • ${dist} campos`;
+          return `(${x}|${y}) • Bárbaros ${t.barbarian.name} • ${bl} • defesa ~${t.barbarian.defense} • recursos ${regen}% • ${dist} campos`;
         }
         if (t.type === 'oasis') {
           const mine = state.villages.some((vl) => (vl.oases || []).includes(`${x},${y}`));
-          return `(${x}|${y}) • Oásis ${t.oasis.label}${mine ? ' (seu)' : ''} • ${dist} campos`;
+          return `(${x}|${y}) • Oásis ${t.oasis.label}${mine ? ' (seu)' : ''} • ${bl} • ${dist} campos`;
         }
-        return `(${x}|${y}) • Vale ${t.valley.label}${t.valley.rare ? ' (rico em cereal)' : ''} • ${dist} campos`;
+        return `(${x}|${y}) • Vale ${t.valley.label}${t.valley.rare ? ' (rico em cereal)' : ''} • ${bl} • ${dist} campos`;
       }
 
       function mapSetText(id, text) {
@@ -2536,7 +2737,7 @@
             <div class="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2 min-w-0">
-                  <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.5.1</span>
+                  <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.6.0</span>
                   ${
                     state.alliance
                       ? `<span class="px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200 text-[11px] font-extrabold">[${esc(state.alliance.tag)}] Nv.${Number(state.alliance.level) || 1}</span>`
@@ -2757,6 +2958,7 @@
         const wallEs = effectiveSlot(v, v.slots.find((s) => s.id === WALL_SLOT_ID));
         const wl = wallEs.builtLevel;
         const wQueued = wallEs.level > wallEs.builtLevel;
+        const bs = biomeOfVillage(v).scene;
         // flores/tufos determinísticos (apenas decoração)
         let rs = 1234567 + (v.x || 0) * 31 + (v.y || 0) * 17;
         const rnd = () => ((rs = (rs * 1664525 + 1013904223) >>> 0) / 4294967296);
@@ -2766,8 +2968,20 @@
           const r = Math.sqrt(rnd()) * 45;
           const x = 50 + r * Math.cos(a);
           const y = 50 + r * Math.sin(a);
-          const c = ['#fde68a', '#fecaca', '#ffffff', '#bfdbfe'][Math.floor(rnd() * 4)];
-          deco += i % 3 === 0 ? `<path d="M${x.toFixed(1)} ${y.toFixed(1)} l.6 -1.4 .6 1.4z" fill="#3f7d2c" opacity=".55"/>` : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r=".55" fill="${c}" opacity=".8"/>`;
+          const c = bs.dots[Math.floor(rnd() * bs.dots.length)];
+          deco += i % 3 === 0 ? `<path d="M${x.toFixed(1)} ${y.toFixed(1)} l.6 -1.4 .6 1.4z" fill="${bs.tuft}" opacity=".55"/>` : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r=".55" fill="${c}" opacity=".8"/>`;
+        }
+        for (let i = 0; i < 12 && bs.extra; i++) {
+          const a = rnd() * Math.PI * 2;
+          const r = Math.sqrt(rnd()) * 44;
+          const x = 50 + r * Math.cos(a);
+          const y = 50 + r * Math.sin(a);
+          const k = 0.7 + rnd() * 0.8;
+          if (bs.extra === 'puddle') deco += `<ellipse cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" rx="${(1.8 * k + 0.6).toFixed(1)}" ry="${(0.9 * k).toFixed(1)}" fill="#5b8fa3" opacity=".55"/>`;
+          else if (bs.extra === 'rock') deco += `<ellipse cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" rx="${(1.2 * k).toFixed(1)}" ry="${(0.75 * k).toFixed(1)}" fill="#8b9097"/><ellipse cx="${(x - 0.3).toFixed(1)}" cy="${(y - 0.3).toFixed(1)}" rx="${(0.6 * k).toFixed(1)}" ry="${(0.35 * k).toFixed(1)}" fill="#d1d5db"/>`;
+          else if (bs.extra === 'dune') deco += `<path d="M${(x - 2.6 * k).toFixed(1)} ${y.toFixed(1)} q${(2.6 * k).toFixed(1)} ${(-1.8 * k).toFixed(1)} ${(5.2 * k).toFixed(1)} 0" stroke="#c99a52" stroke-width=".5" fill="none" opacity=".75"/>`;
+          else if (bs.extra === 'mound') deco += `<ellipse cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" rx="${(3.2 * k).toFixed(1)}" ry="${(1.3 * k).toFixed(1)}" fill="#c3d47e" opacity=".5"/>`;
+          else if (bs.extra === 'tree') deco += `<path d="M${x.toFixed(1)} ${(y - 2.6 * k).toFixed(1)} l${(1.5 * k).toFixed(1)} ${(3 * k).toFixed(1)} h${(-3 * k).toFixed(1)}z" fill="#1f5a2a" opacity=".85"/>`;
         }
         const ground = { wood: '#2f6f2f', clay: '#8a5a32', iron: '#59606b', crop: '#a78a3a' };
         const paths = FIELD_POSITIONS.map((p) => `<path d="M50 50 Q${(50 + p.x) / 2 + (p.id % 2 ? 3 : -3)} ${(50 + p.y) / 2} ${p.x} ${p.y}" fill="none" stroke="#e7d2a1" stroke-width="1.5" stroke-linecap="round" stroke-dasharray=".1 2.6" opacity=".75"/>`).join('');
@@ -2799,7 +3013,7 @@
         </g>`;
         return `<svg viewBox="-8 -8 116 116" class="w-full h-auto block" role="group" aria-label="Aldeia com 18 campos de recursos cercados por muralha">
           <defs>
-            <radialGradient id="fvGrass" cx="50%" cy="45%" r="60%"><stop offset="0%" stop-color="#9ccc65"/><stop offset="70%" stop-color="#6fa84a"/><stop offset="100%" stop-color="#4f8a3a"/></radialGradient>
+            <radialGradient id="fvGrass" cx="50%" cy="45%" r="60%"><stop offset="0%" stop-color="${bs.g[0]}"/><stop offset="70%" stop-color="${bs.g[1]}"/><stop offset="100%" stop-color="${bs.g[2]}"/></radialGradient>
             <radialGradient id="fvOuter" cx="50%" cy="50%" r="50%"><stop offset="85%" stop-color="#cdbf8f" stop-opacity=".55"/><stop offset="100%" stop-color="#cdbf8f" stop-opacity="0"/></radialGradient>
           </defs>
           <circle cx="50" cy="50" r="55" fill="url(#fvOuter)"/>
@@ -2834,7 +3048,7 @@
             <div class="text-xs bg-stone-100 p-3 rounded-xl border border-stone-300 space-y-1">
               <div>Agora (Nv.${cur.lvl}): <strong>+${cur.pct}% defesa • +${cur.flat} base • -${cur.loot}% perdas</strong></div>
               ${cur.lvl >= 10 ? '<div class="text-emerald-700 font-bold">Nível máximo atingido</div>' : `<div>Próximo (Nv.${nx.lvl}): <strong class="text-emerald-700">+${nx.pct}% defesa • +${nx.flat} base • -${nx.loot}% perdas</strong></div>`}
-              <div>Defesa total da aldeia: <strong>${getVillageDefense(v).power}</strong></div>
+              <div>Defesa total da aldeia: <strong>${getVillageDefense(v).power}</strong>${biomeDefNote(v)}</div>
               ${es.level === 0 ? checkReqs('city_wall', v).reqStatus.map((rq) => `<div class="font-semibold inline-flex items-center gap-1 mr-2 ${rq.ok ? 'text-emerald-700' : 'text-red-700'}">${svgIcon(rq.ok ? 'check' : 'cross', 'w-3 h-3')}<span>${rq.label}</span></div>`).join('') : ''}
             </div>
             ${es.level >= MAX_BUILDING_LEVEL ? '' : `<div class="text-xs space-y-1"><div>Custo Nv.${nextLvl}: <strong>${cost.wood} Mad • ${cost.clay} Bar • ${cost.iron} Fer • ${cost.crop} Cer</strong></div><div>Tempo de construção: <strong>${fmtTime(sec)}</strong></div></div>`}
@@ -3153,7 +3367,7 @@
                     <h3 class="font-bold text-sm text-stone-800">Radar Global (151×151)</h3>
                     <span class="text-[11px] font-mono text-stone-500">22.801 quadrantes</span>
                   </div>
-                  <div id="radarBox" class="relative w-full h-36 rounded-xl bg-stone-900 border border-stone-700 overflow-hidden cursor-crosshair">
+                  <div id="radarBox" class="relative w-full h-36 rounded-xl bg-stone-900 border border-stone-700 overflow-hidden cursor-crosshair" style="${biomeRadarUrl() ? `background-image:url(${biomeRadarUrl()});background-size:100% 100%;` : ''}">
                     <div class="absolute inset-y-0 left-1/2 w-px bg-stone-700 pointer-events-none"></div>
                     <div class="absolute inset-x-0 top-1/2 h-px bg-stone-700 pointer-events-none"></div>
                     ${state.villages
@@ -3175,6 +3389,11 @@
                     <div class="p-2 rounded-lg bg-red-50 border border-red-200 inline-flex items-center gap-1.5">${svgIcon('map_barbarian', 'w-4 h-4 text-red-800')}<span>Bárbaros (IA)</span></div>
                     <div class="p-2 rounded-lg bg-teal-50 border border-teal-200 inline-flex items-center gap-1.5">${svgIcon('map_oasis', 'w-4 h-4 text-teal-800')}<span>Oásis (+25%/+50%)</span></div>
                     <div class="p-2 rounded-lg bg-lime-50 border border-lime-300 inline-flex items-center gap-1.5">${svgIcon('crop', 'w-4 h-4 text-amber-700')}<span>Vales / 9-15 Cereais</span></div>
+                  </div>
+                  <div class="grid grid-cols-2 gap-1.5 pt-1 text-[11px] text-stone-700">
+                    ${Object.values(BIOMES)
+                      .map((b) => `<div class="inline-flex items-center gap-1.5"><span class="inline-block w-3 h-3 rounded-sm border border-black/20" style="background:${b.mini}"></span><span><strong>${b.label}</strong> ${Object.keys(b.prod).map((k) => `${b.prod[k] > 0 ? '+' : '−'}${Math.abs(b.prod[k])}% ${RES_PT[k].slice(0, 3)}`).join(' ')}</span></div>`)
+                      .join('')}
                   </div>
                   <div class="space-y-1 pt-1 text-[11px] text-stone-600">
                     <div class="flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-dashed border-red-400"></span>Saque (ida e volta)</div>
@@ -3436,7 +3655,7 @@
                                   return `<div class="text-xs bg-stone-100 p-3 rounded-xl border border-stone-300 space-y-1">
                                     <div>Agora (Nv.${cur.lvl}): <strong>+${cur.pct}% defesa • +${cur.flat} base • -${cur.loot}% perdas</strong></div>
                                     ${cur.lvl >= 10 ? '<div class="text-emerald-700 font-bold">Nível máximo atingido</div>' : `<div>Próximo (Nv.${nx.lvl}): <strong class="text-emerald-700">+${nx.pct}% defesa • +${nx.flat} base • -${nx.loot}% perdas</strong></div>`}
-                                    <div>Defesa total da aldeia: <strong>${getVillageDefense(v).power}</strong></div>
+                                    <div>Defesa total da aldeia: <strong>${getVillageDefense(v).power}</strong>${biomeDefNote(v)}</div>
                                     ${
                                       slot.level === 0
                                         ? checkReqs('city_wall', v)
@@ -3498,6 +3717,7 @@
                   <h2 class="font-bold text-base text-stone-800">Campos de Recursos (${esc(v.name)})</h2>
                   <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900">Máx Nv.10</span>
                 </div>
+                ${biomeChipHtml(v)}
                 <div class="relative w-full max-w-md mx-auto my-2">
                   ${renderFieldsScene(v, now, f, !!ui.wallSelected)}
                 </div>
@@ -3554,6 +3774,61 @@
         `;
       }
 
+      function biomeEffectsText(b) {
+        const parts = [];
+        for (const k of ['wood', 'clay', 'iron', 'crop']) {
+          const p = b.prod[k];
+          if (p) parts.push(`<span class="font-semibold ${p > 0 ? 'text-emerald-700' : 'text-red-700'}">${RES_PT[k]} ${p > 0 ? '+' : '−'}${Math.abs(p)}%</span>`);
+        }
+        if (b.def) parts.push(`<span class="font-semibold ${b.def > 0 ? 'text-emerald-700' : 'text-red-700'}">Defesa da aldeia ${b.def > 0 ? '+' : '−'}${Math.abs(b.def)}%</span>`);
+        return parts.join(' • ') || 'Sem efeitos';
+      }
+
+      function biomeChipHtml(v) {
+        const b = biomeOfVillage(v);
+        return `<div id="biomeChip" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] mb-1">
+          <span class="inline-flex items-center gap-1.5 font-bold px-2.5 py-0.5 rounded-full text-white" style="background:hsl(${b.hue},${b.sat}%,${Math.max(16, b.lig - 8)}%)">Bioma: ${b.label}</span>
+          <span class="text-stone-600">${biomeEffectsText(b)}</span>
+        </div>`;
+      }
+
+      function biomeDefNote(v) {
+        const b = biomeOfVillage(v);
+        return b.def ? ` <span class="text-stone-500">(inclui ${b.label} ${b.def > 0 ? '+' : '−'}${Math.abs(b.def)}%)</span>` : '';
+      }
+
+      function biomeInfoHtml(x, y, type) {
+        const b = BIOMES[biomeAt(state.worldSeed, x, y)];
+        let extra = '';
+        if (type === 'barbarian') extra = `<div>Inimigos neste terreno: defesa <strong>×${b.foeDef.toFixed(2)}</strong> • saque <strong>×${b.foeLoot.toFixed(2)}</strong></div>`;
+        else if (type === 'oasis') extra = `<div>Feras neste terreno: defesa <strong>×${b.foeDef.toFixed(2)}</strong></div>`;
+        else if (type === 'valley') extra = `<div class="text-stone-500">Estes efeitos valerão para a aldeia fundada aqui.</div>`;
+        return `<div id="biomeInfo" class="p-2.5 rounded-xl border space-y-1" style="background:hsl(${b.hue},${b.sat}%,93%);border-color:hsl(${b.hue},${b.sat}%,72%)"><div class="font-bold" style="color:hsl(${b.hue},${Math.min(60, b.sat + 10)}%,22%)">Bioma: ${b.label}</div><div>${biomeEffectsText(b)}</div>${extra}</div>`;
+      }
+
+      let biomeRadarSeed = null;
+      let biomeRadarUrlCache = '';
+      function biomeRadarUrl() {
+        if (biomeRadarSeed === state.worldSeed && biomeRadarUrlCache) return biomeRadarUrlCache;
+        biomeRadarSeed = state.worldSeed;
+        biomeRadarUrlCache = '';
+        try {
+          const c = document.createElement('canvas');
+          const N = MAP_MAX - MAP_MIN + 1;
+          c.width = N;
+          c.height = N;
+          const g = c.getContext('2d');
+          for (let py = 0; py < N; py++) {
+            for (let px = 0; px < N; px++) {
+              g.fillStyle = BIOMES[biomeAt(state.worldSeed, MAP_MIN + px, MAP_MAX - py)].mini;
+              g.fillRect(px, py, 1, 1);
+            }
+          }
+          biomeRadarUrlCache = c.toDataURL('image/png');
+        } catch (_) {}
+        return biomeRadarUrlCache;
+      }
+
       function renderTileModal(v, now) {
         const t = ui.inspectedTile;
         const dist = Math.hypot(t.x - v.x, t.y - v.y).toFixed(1);
@@ -3579,6 +3854,7 @@
                 <button id="closeTileModal" class="text-stone-400 hover:text-white cursor-pointer">${svgIcon('cross', 'w-5 h-5')}</button>
               </div>
               <div class="p-5 space-y-3 text-xs">
+                ${biomeInfoHtml(t.x, t.y, t.type)}
                 ${t.type === 'barbarian' ? `<p class="text-stone-700">Recuperação atual: <strong>${Math.round(getRegen(state.barbarianStates, t.x, t.y, now) * 100)}%</strong> • Saque estimado: ~${t.barbarian.loot.wood} Mad, ~${t.barbarian.loot.clay} Bar, ~${t.barbarian.loot.iron} Fer, ~${t.barbarian.loot.crop} Cer.</p>` : ''}
                 ${t.type === 'oasis' ? `<p class="text-teal-900 font-semibold">Conquistar este oásis adiciona ${t.oasis.label} à aldeia ativa.</p>` : ''}
                 ${
