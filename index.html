@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Travian Idle v1.6.0 — Cloud Save (Supabase)</title>
+  <title>Travian Idle v1.7.2 — Cloud Save (Supabase)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -34,7 +34,10 @@
     .fv-field .fv-glyph { transition: transform .15s; transform-box: fill-box; transform-origin: 50% 100%; }
     .fv-field:hover .fv-glyph, .fv-field:focus-visible .fv-glyph, .fv-center:hover .fv-glyph { transform: scale(1.1); }
     .wall-btn:hover, .wall-btn:focus-visible { stroke: rgba(251, 191, 36, .4); }
+    .fv-flag { transform-box: fill-box; transform-origin: 0 50%; animation: fvFlag 2.2s ease-in-out infinite; }
+    @keyframes fvFlag { 0%, 100% { transform: skewY(-7deg) scaleX(1); } 50% { transform: skewY(7deg) scaleX(.9); } }
     @media (prefers-reduced-motion: reduce) {
+      .fv-flag { animation: none; }
       .fv-sway, .fv-smoke, .fv-pulse, .fv-spin, .fv-flicker { animation: none; }
       .fv-smoke { opacity: .3; }
     }
@@ -45,7 +48,7 @@
 
   <script>
     // ========================================================================
-    // TRAVIAN IDLE V1.6.0 — BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
+    // TRAVIAN IDLE V1.7.2 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
     // ========================================================================
     (function () {
       // Credenciais do Supabase configuradas:
@@ -1984,6 +1987,8 @@
       function mapOpenTile(t) {
         const pv = state.villages.find((vl) => vl.x === t.x && vl.y === t.y);
         ui.inspectedTile = pv ? { x: t.x, y: t.y, type: 'player_village' } : generateTile(state.worldSeed, t.x, t.y);
+        ui.tileConfirm = null;
+        ui.modalOpenedAt = Date.now() + 600; // ignora cliques/toques "fantasma" logo após abrir o modal
         render();
       }
 
@@ -2737,7 +2742,7 @@
             <div class="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2 min-w-0">
-                  <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.6.0</span>
+                  <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.7.2</span>
                   ${
                     state.alliance
                       ? `<span class="px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200 text-[11px] font-extrabold">[${esc(state.alliance.tag)}] Nv.${Number(state.alliance.level) || 1}</span>`
@@ -3028,6 +3033,187 @@
         </svg>`;
       }
 
+      // ====================================================================
+      // ARTE DAS CONSTRUÇÕES (SVG inline, viewBox 100x100). Cresce com o nível.
+      // ====================================================================
+      const ART = { stone: '#dccfae', stoneD: '#b9a87c', line: '#6b5a35', roof: '#b4452f', roofD: '#8f3322', wood: '#a2713d', woodD: '#6b4423', hay: '#e9c46a' };
+      const artRect = (x, y, w, h, f, s = ART.line, sw = 0.8, rx = 0) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${f}" stroke="${s}" stroke-width="${sw}"/>`;
+      const artPoly = (pts, f, s = ART.line, sw = 0.8) => `<polygon points="${pts}" fill="${f}" stroke="${s}" stroke-width="${sw}" stroke-linejoin="round"/>`;
+      const artWin = (x, y, w = 6, h = 8) => artRect(x, y, w, h, '#9bd8f5', '#3b2a22', 0.7, 1) + `<path d="M${x + w / 2} ${y}V${y + h}M${x} ${y + h / 2}H${x + w}" stroke="#3b2a22" stroke-width=".5"/>`;
+      const artDoor = (x, y, w, h, f = '#5a3a1c') => `<path d="M${x} ${y + h}V${y + w / 2}a${w / 2} ${w / 2} 0 0 1 ${w} 0V${y + h}Z" fill="${f}" stroke="#2b1a0c" stroke-width=".7"/><circle cx="${x + w * 0.78}" cy="${y + h * 0.62}" r=".9" fill="#f4c542"/>`;
+      const artBricks = (x, y, w, h, step = 6) => {
+        let d = '';
+        for (let yy = y + step; yy < y + h; yy += step) d += `M${x} ${yy}H${x + w}`;
+        return `<path d="${d}" stroke="rgba(0,0,0,.15)" stroke-width=".5" fill="none"/>`;
+      };
+      const artFlag = (x, y, c, now, off, h = 12) => `<path d="M${x} ${y}V${y - h}" stroke="#4a3220" stroke-width="1"/><path class="fv-flag" style="${fvDelay(now, 2.2, off)}" d="M${x} ${y - h}h9l-2.5 3.2 2.5 3.2h-9z" fill="${c}"/>`;
+      const artSmoke = (x, y, now) => [0, 1, 2].map((i) => `<circle class="fv-smoke" style="${fvDelay(now, 4, i * 1.33)}" cx="${x}" cy="${y}" r="2" fill="#e7e5e4"/>`).join('');
+      const artMerlons = (x, y, w, n, f, s = ART.line) => {
+        const step = w / n;
+        let out = '';
+        for (let i = 0; i < n; i += 2) out += artRect((x + i * step).toFixed(1), y, step.toFixed(1), 4, f, s, 0.6);
+        return out;
+      };
+      const artBarrel = (x, y) => `<g><rect x="${x}" y="${y}" width="9" height="11" rx="3" fill="#9a6a3a" stroke="#4a3220" stroke-width=".7"/><path d="M${x} ${y + 3.5}H${x + 9}M${x} ${y + 7.5}H${x + 9}" stroke="#4a3220" stroke-width=".7"/></g>`;
+      const artCrate = (x, y, s = 11) => `<g>${artRect(x, y, s, s, '#b98349', '#4a3220', 0.7)}<path d="M${x} ${y}L${x + s} ${y + s}M${x + s} ${y}L${x} ${y + s}" stroke="#4a3220" stroke-width=".6"/></g>`;
+
+      const BUILD_ART = {
+        main_building(L, now) {
+          let s = '';
+          if (L >= 4) {
+            s += artRect(5, 64, 21, 24, ART.stone) + artBricks(5, 64, 21, 24) + artPoly('2,64 15.5,50 29,64', ART.roof) + artWin(11, 70, 6, 8);
+            s += artRect(74, 64, 21, 24, ART.stone) + artBricks(74, 64, 21, 24) + artPoly('71,64 84.5,50 98,64', ART.roof) + artWin(83, 70, 6, 8);
+          }
+          s += artRect(21, 52, 58, 36, ART.stone) + artBricks(21, 52, 58, 36);
+          s += artPoly('16,52 50,32 84,52', ART.roof) + '<path d="M26 49L50 35M74 49L50 35M33 52L50 42M67 52L50 42" stroke="rgba(0,0,0,.18)" stroke-width=".6"/>';
+          s += artRect(40, 32, 20, 24, ART.stoneD) + artBricks(40, 32, 20, 24, 5) + artPoly('36,32 50,15 64,32', ART.roofD);
+          s += `<circle cx="50" cy="43" r="6.4" fill="#fffdf3" stroke="${ART.line}" stroke-width=".9"/><path d="M50 43V38.6M50 43L53.4 43" stroke="#3b2a22" stroke-width=".9" stroke-linecap="round"/>`;
+          s += artDoor(43.5, 70, 13, 18) + artWin(27, 62, 7, 9) + artWin(66, 62, 7, 9);
+          if (L >= 2) s += artWin(27, 75, 7, 8) + artWin(66, 75, 7, 8);
+          if (L >= 7) s += artRect(35, 58, 5, 11, ART.roof, '#5a2218', 0.5) + artRect(60, 58, 5, 11, ART.roof, '#5a2218', 0.5);
+          s += artRect(68, 38, 5, 13, '#8a785a') + artSmoke(70.5, 36, now) + artFlag(50, 15, '#dc2626', now, 0, 12);
+          if (L >= 10) s += '<circle cx="50" cy="3" r="2" fill="#f4c542"/>';
+          return s;
+        },
+        warehouse(L, now) {
+          let s = '';
+          if (L >= 3) s += `<g fill="#8b5a2b" stroke="#4a3220" stroke-width=".6">${[0, 1, 2].map((i) => `<ellipse cx="${10 + i * 5}" cy="84" rx="3.4" ry="3.4"/>`).join('')}${[0, 1].map((i) => `<ellipse cx="${12.5 + i * 5}" cy="77.5" rx="3.4" ry="3.4"/>`).join('')}</g>`;
+          s += artRect(14, 50, 62, 38, ART.wood) + `<path d="${Array.from({ length: 10 }, (_, i) => `M${20 + i * 6} 50V88`).join('')}" stroke="rgba(0,0,0,.2)" stroke-width=".6"/>`;
+          s += artPoly('9,52 45,28 81,52', '#7a4f2a') + '<path d="M17 49L45 32M73 49L45 32M24 52L45 40M66 52L45 40" stroke="rgba(0,0,0,.25)" stroke-width=".6"/>';
+          s += artRect(30, 62, 30, 26, ART.woodD, '#2b1a0c', 0.9) + '<path d="M45 62V88M30 62L45 88M60 62L45 88M45 62L30 88M45 62L60 88" stroke="#2b1a0c" stroke-width=".7"/>';
+          s += artRect(40, 38, 10, 8, '#2b1a0c', '#2b1a0c', 0.6) + `<rect x="40" y="43" width="10" height="3" fill="${ART.hay}"/>`;
+          s += artBarrel(80, 76) + artCrate(82, 62, 10);
+          if (L >= 5) s += artCrate(68, 77, 11) + artBarrel(92, 77);
+          if (L >= 8) s += '<path d="M45 28V20H62" stroke="#4a3220" stroke-width="1.4" fill="none"/><path d="M61 20V30" stroke="#6b4423" stroke-width=".6"/><ellipse cx="61" cy="33" rx="3.4" ry="3" fill="#d6c08a" stroke="#4a3220" stroke-width=".6"/>';
+          return s;
+        },
+        granary(L, now) {
+          let s = '';
+          if (L >= 4) {
+            s += artRect(72, 40, 17, 48, '#cfd2d9', '#6b7280', 0.8) + '<path d="M72 54H89M72 68H89" stroke="#6b7280" stroke-width=".7"/><path d="M71 40Q80.5 24 90 40Z" fill="#9aa1ad" stroke="#6b7280" stroke-width=".8"/>';
+          }
+          if (L >= 7) s += artRect(90, 52, 8, 36, '#cfd2d9', '#6b7280', 0.7) + '<path d="M89.5 52Q94 42 98.5 52Z" fill="#9aa1ad" stroke="#6b7280" stroke-width=".7"/>';
+          s += artRect(14, 50, 54, 38, '#b94a3a', '#5a2218', 0.9) + '<path d="M14 62H68M14 74H68" stroke="rgba(0,0,0,.18)" stroke-width=".5"/>';
+          s += artPoly('9,52 41,28 73,52', '#5b4636') + '<path d="M15 50L41 32M67 50L41 32" stroke="rgba(0,0,0,.25)" stroke-width=".6"/>';
+          s += artRect(30, 60, 22, 28, '#a63a2b', '#f5efe0', 1.2) + '<path d="M30 60L52 88M52 60L30 88M41 60V88" stroke="#f5efe0" stroke-width="1"/>';
+          s += artRect(35.5, 38, 11, 9, '#2b1a0c', '#f5efe0', 0.9) + `<path d="M35.5 44.5H46.5V47H35.5Z" fill="${ART.hay}"/>`;
+          s += '<path d="M41 28V20" stroke="#4a3220" stroke-width="1"/><path d="M36 19H46L43 17.2" stroke="#4a3220" stroke-width=".9" fill="none"/>';
+          s += `<g fill="${ART.hay}" stroke="#a88420" stroke-width=".6"><ellipse cx="8" cy="84" rx="6" ry="4.4"/><path d="M3 84H13" stroke="#a88420"/></g>`;
+          if (L >= 3) s += `<g fill="${ART.hay}" stroke="#a88420" stroke-width=".6"><ellipse cx="62" cy="86" rx="5" ry="3.6"/><ellipse cx="68" cy="83" rx="4" ry="3"/></g>`;
+          return s;
+        },
+        marketplace(L, now) {
+          let s = '';
+          const stall = (x0, w, c1, c2, lvl) => {
+            const n = Math.max(4, Math.round(w / 8));
+            const sw = w / n;
+            let t = artRect(x0 + 1, 52, 2.4, 36, '#6b4423', '#3b2a22', 0.5) + artRect(x0 + w - 3.4, 52, 2.4, 36, '#6b4423', '#3b2a22', 0.5);
+            t += artRect(x0 + 2, 72, w - 4, 16, ART.wood, '#4a3220', 0.8) + `<path d="M${x0 + 2} 78H${x0 + w - 2}" stroke="rgba(0,0,0,.2)" stroke-width=".5"/>`;
+            for (let i = 0; i < n; i++) t += `<rect x="${(x0 + i * sw).toFixed(1)}" y="46" width="${sw.toFixed(1)}" height="12" fill="${i % 2 ? c2 : c1}"/><circle cx="${(x0 + i * sw + sw / 2).toFixed(1)}" cy="58" r="${(sw / 2).toFixed(1)}" fill="${i % 2 ? c2 : c1}"/>`;
+            t += `<path d="M${x0} 46H${x0 + w}" stroke="rgba(0,0,0,.25)" stroke-width=".7"/>`;
+            const goods = ['#dc2626', '#65a30d', '#f59e0b', '#dc2626', '#65a30d', '#f59e0b'];
+            for (let i = 0; i < Math.min(6, 2 + lvl); i++) t += `<circle cx="${(x0 + 6 + i * ((w - 12) / 5)).toFixed(1)}" cy="70" r="2.6" fill="${goods[i]}" stroke="rgba(0,0,0,.35)" stroke-width=".4"/>`;
+            return t;
+          };
+          s += stall(6, L >= 4 ? 42 : 56, '#c0392b', '#fff7e6', L);
+          if (L >= 4) s += stall(52, 42, '#2563eb', '#fff7e6', L - 2);
+          if (L >= 7) s += `<g fill="#f4c542" stroke="#a88420" stroke-width=".5"><ellipse cx="50" cy="90" rx="4" ry="1.6"/><ellipse cx="50" cy="87.6" rx="4" ry="1.6"/><ellipse cx="50" cy="85.2" rx="4" ry="1.6"/></g>`;
+          if (L >= 2) s += artFlag(L >= 4 ? 48 : 60, 46, '#f59e0b', now, 0.4, 14);
+          return s;
+        },
+        embassy(L, now) {
+          let s = '';
+          s += artRect(14, 84, 72, 5, '#e7e0cc', ART.line, 0.6) + artRect(18, 80, 64, 5, '#efe8d4', ART.line, 0.6);
+          s += artRect(20, 50, 60, 6, '#e8dfc4') + artPoly('16,50 50,27 84,50', '#e8dfc4') + artPoly('25,47 50,32 75,47', '#c9bd98', ART.line, 0.6);
+          s += `<circle cx="50" cy="41" r="4.6" fill="#f4c542" stroke="#a88420" stroke-width=".7"/><path d="M50 37.6L51.2 40.2L54 40.4L51.8 42.2L52.5 44.8L50 43.3L47.5 44.8L48.2 42.2L46 40.4L48.8 40.2Z" fill="#fff7cc"/>`;
+          s += artRect(24, 56, 52, 24, '#d8cfae', ART.line, 0.6) + artDoor(43, 60, 14, 20, '#2b2a45');
+          for (const x of [22, 33, 61, 72]) s += artRect(x, 54, 6, 28, '#f6f0dc', ART.line, 0.7) + `<path d="M${x + 2} 55V81M${x + 4} 55V81" stroke="rgba(0,0,0,.12)" stroke-width=".5"/>` + artRect(x - 1, 52, 8, 3, '#e8dfc4', ART.line, 0.5) + artRect(x - 1, 80, 8, 3, '#e8dfc4', ART.line, 0.5);
+          s += artFlag(18, 50, '#2563eb', now, 0, 14) + artFlag(82, 50, '#f59e0b', now, 0.8, 14);
+          if (L >= 5) s += '<circle cx="39" cy="66" r="1.6" fill="#fde68a"/><circle cx="61" cy="66" r="1.6" fill="#fde68a"/>';
+          if (L >= 8) s += '<circle cx="50" cy="26" r="2" fill="#f4c542"/>';
+          return s;
+        },
+        barracks(L, now) {
+          let s = '';
+          s += artRect(14, 54, 72, 34, '#a8a8b0', '#4b4b55', 0.9) + artBricks(14, 54, 72, 34, 6) + artMerlons(14, 50, 72, 12, '#a8a8b0', '#4b4b55');
+          if (L >= 3) s += artRect(3, 36, 17, 52, '#9a9aa3', '#4b4b55', 0.9) + artBricks(3, 36, 17, 52, 6) + artMerlons(3, 32, 17, 5, '#9a9aa3', '#4b4b55') + artRect(9.5, 46, 4, 9, '#1f1f26', '#1f1f26', 0.5) + artFlag(11.5, 32, '#dc2626', now, 0, 12);
+          if (L >= 6) s += artRect(80, 36, 17, 52, '#9a9aa3', '#4b4b55', 0.9) + artBricks(80, 36, 17, 52, 6) + artMerlons(80, 32, 17, 5, '#9a9aa3', '#4b4b55') + artRect(86.5, 46, 4, 9, '#1f1f26', '#1f1f26', 0.5) + artFlag(88.5, 32, '#dc2626', now, 0.7, 12);
+          s += artDoor(42, 64, 16, 24, '#4a3220') + '<path d="M42 72H58M42 80H58" stroke="#2b2a2f" stroke-width="1.1"/>';
+          s += '<path d="M43 52H57V59Q57 65 50 67Q43 65 43 59Z" fill="#c0392b" stroke="#f4c542" stroke-width=".9"/><path d="M46 55L54 63M54 55L46 63" stroke="#f4c542" stroke-width="1.1" stroke-linecap="round"/>';
+          if (L >= 2) s += '<g><rect x="20" y="68" width="2" height="20" fill="#6b4423"/><rect x="15" y="72" width="12" height="2" fill="#6b4423"/><circle cx="21" cy="68" r="3" fill="#d6b778" stroke="#4a3220" stroke-width=".6"/></g>';
+          if (L >= 4) s += '<path d="M70 74V90M74 72V90M78 74V90" stroke="#6b4423" stroke-width="1.2"/><path d="M70 74L68.6 71M74 72V68.6M78 74L79.4 71" stroke="#cbd0d8" stroke-width="1.3"/>';
+          if (L >= 8) s += `<path class="fv-flicker" style="${fvDelay(now, 1.1, 0)}" d="M39 62Q41 58 39 55Q37 58 39 62Z" fill="#fb923c"/><path class="fv-flicker" style="${fvDelay(now, 1.1, 0.5)}" d="M61 62Q63 58 61 55Q59 58 61 62Z" fill="#fb923c"/>`;
+          return s;
+        },
+        cranny(L, now) {
+          let s = '';
+          s += `<path d="M6 88Q14 54 50 50Q86 54 94 88Z" fill="#6aa84f" stroke="#3f7d2c" stroke-width=".9"/><path d="M20 72Q30 62 40 60M62 60Q72 62 80 72" stroke="rgba(255,255,255,.18)" stroke-width="1.2" fill="none"/>`;
+          s += '<path d="M38 88a12 12 0 0 1 24 0Z" fill="#6b4423" stroke="#2b1a0c" stroke-width=".9"/><path d="M42 88V77M46 88V74M50 88V73M54 88V74M58 88V77" stroke="#2b1a0c" stroke-width=".6"/><circle cx="50" cy="82" r="1.6" fill="none" stroke="#c9c9cf" stroke-width="1"/>';
+          s += '<g fill="#9ca3af" stroke="#6b7280" stroke-width=".6"><ellipse cx="35" cy="88" rx="4" ry="2.8"/><ellipse cx="65" cy="88" rx="4.4" ry="3"/><ellipse cx="31" cy="85" rx="2.6" ry="1.9"/></g>';
+          s += '<g fill="#2f7d3a"><circle cx="14" cy="84" r="5.4"/><circle cx="21" cy="86" r="4.2"/><circle cx="84" cy="84" r="5.6"/><circle cx="77" cy="86.5" r="4"/></g>';
+          if (L >= 4) s += '<g fill="#3b9648"><circle cx="26" cy="70" r="4.2"/><circle cx="74" cy="70" r="4.2"/><circle cx="50" cy="56" r="4"/></g>';
+          if (L >= 7) s += '<g fill="#276a30"><circle cx="38" cy="62" r="3.2"/><circle cx="62" cy="62" r="3.2"/></g>';
+          if (L >= 5) s += `<path d="M86 88V70" stroke="#4a3220" stroke-width="1.2"/><circle class="fv-flicker" style="${fvDelay(now, 1.1, 0)}" cx="86" cy="68" r="2.2" fill="#fde68a"/>`;
+          return s;
+        },
+        city_wall(L, now) {
+          const tier = L <= 3 ? { f: '#a2713d', d: '#6b4423', m: '#a2713d' } : L <= 7 ? { f: '#b9b3ac', d: '#6b6761', m: '#b9b3ac' } : { f: '#7a736c', d: '#2f2b28', m: '#7a736c' };
+          let s = '';
+          if (L <= 3) {
+            for (let i = 0; i < 12; i++) s += `<path d="M${8 + i * 7.6} 88V${52 + (i % 3) * 2}L${11.8 + i * 7.6} ${46 + (i % 3) * 2}L${15.6 + i * 7.6} ${52 + (i % 3) * 2}V88Z" fill="${tier.f}" stroke="${tier.d}" stroke-width=".7"/>`;
+            s += `<path d="M6 66H94M6 78H94" stroke="${tier.d}" stroke-width="1.4"/>`;
+          } else {
+            s += artRect(6, 58, 88, 30, tier.f, tier.d, 0.9) + artBricks(6, 58, 88, 30, 6) + artMerlons(6, 54, 88, 16, tier.m, tier.d);
+            s += artRect(2, 38, 22, 50, tier.f, tier.d, 0.9) + artBricks(2, 38, 22, 50, 6) + artMerlons(2, 34, 22, 6, tier.m, tier.d);
+            s += artRect(76, 38, 22, 50, tier.f, tier.d, 0.9) + artBricks(76, 38, 22, 50, 6) + artMerlons(76, 34, 22, 6, tier.m, tier.d);
+            s += artRect(10, 48, 4, 10, '#1f1f26', '#1f1f26', 0.4) + artRect(86, 48, 4, 10, '#1f1f26', '#1f1f26', 0.4);
+          }
+          s += `<path d="M38 88V70a12 12 0 0 1 24 0V88Z" fill="#2b1a0c" stroke="${tier.d}" stroke-width="1"/>`;
+          if (L >= 7) s += '<path d="M42 88V66M46 88V62M50 88V60M54 88V62M58 88V66M38 74H62M38 81H62" stroke="#6b6761" stroke-width=".8"/>';
+          if (L >= 8) s += `<path class="fv-flicker" style="${fvDelay(now, 1.1, 0)}" d="M30 76Q33 70 30 65Q27 70 30 76Z" fill="#fb923c"/><path class="fv-flicker" style="${fvDelay(now, 1.1, 0.5)}" d="M70 76Q73 70 70 65Q67 70 70 76Z" fill="#fb923c"/>`;
+          if (L >= 4) s += artFlag(13, 34, '#dc2626', now, 0, 12) + artFlag(87, 34, '#dc2626', now, 0.6, 12);
+          return s;
+        },
+        residence(L, now) {
+          let s = '';
+          s += artRect(20, 50, 60, 38, '#f1e3c1') + '<path d="M20 62H80M20 76H80M36 50V88M64 50V88" stroke="#6b4423" stroke-width="1.1"/><path d="M20 50L36 62M36 50L20 62M64 50L80 62M80 50L64 62" stroke="#6b4423" stroke-width=".8"/>';
+          s += artPoly('14,50 50,24 86,50', '#9a3b2b') + '<path d="M24 47L50 28M76 47L50 28M32 50L50 38M68 50L50 38" stroke="rgba(0,0,0,.22)" stroke-width=".6"/>';
+          s += artRect(43, 33, 14, 12, '#f1e3c1', ART.line, 0.7) + artPoly('41,33 50,24 59,33', '#9a3b2b') + artWin(46.5, 35, 7, 8);
+          s += artDoor(43.5, 68, 13, 20) + artWin(25, 66, 8, 9) + artWin(67, 66, 8, 9);
+          if (L >= 2) s += artWin(25, 53, 8, 8) + artWin(67, 53, 8, 8);
+          if (L >= 5) s += artRect(40, 63, 20, 3, '#6b4423', '#3b2a22', 0.5) + '<path d="M42 66V70M48 66V70M52 66V70M58 66V70" stroke="#3b2a22" stroke-width=".6"/>';
+          s += artRect(70, 30, 5, 14, '#8a785a') + artSmoke(72.5, 28, now);
+          if (L >= 3) s += artFlag(50, 24, '#7c3aed', now, 0.3, 12);
+          s += '<g stroke="#6b4423" stroke-width=".8" fill="#f5efe0"><path d="M6 88V80H10V88M12 88V80H16V88M18 88V80H22V88"/></g><g><circle cx="9" cy="86" r="1.5" fill="#ec4899"/><circle cx="82" cy="87" r="1.5" fill="#f59e0b"/><circle cx="88" cy="85" r="1.5" fill="#ec4899"/></g>';
+          if (L >= 8) s += '<circle cx="50" cy="22" r="1.8" fill="#f4c542"/>';
+          return s;
+        },
+      };
+
+      function artScaffold(construct, now) {
+        return `<g class="${construct === 'new' ? '' : 'fv-pulse'}" style="${fvDelay(now, 1.6, 0)}">
+          <path d="M10 90V30M30 90V24M70 90V24M90 90V30" stroke="#8b5a2b" stroke-width="1.6"/>
+          <path d="M8 76H92M8 58H92M8 40H92" stroke="#a2713d" stroke-width="2.6"/>
+          <path d="M10 90L30 58M30 90L10 58M70 90L90 58M90 90L70 58" stroke="#6b4423" stroke-width=".9"/>
+        </g>`;
+      }
+
+      // level = nível construído; construct = null | 'up' (melhoria em andamento) | 'new' (obra inicial)
+      function buildingArtSvg(type, level, now, construct, cls = 'w-full h-full') {
+        const fn = BUILD_ART[type];
+        if (!fn) return '';
+        const L = Math.max(0, level || 0);
+        const body = L === 0 ? `<g opacity=".35">${fn(1, now)}</g>` : fn(L, now);
+        const found = L === 0 ? '<path d="M8 90H92L86 94H14Z" fill="#8a7a5a" stroke="#4a3220" stroke-width=".8"/>' : '';
+        return `<svg viewBox="0 0 100 100" class="${cls}" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><ellipse cx="50" cy="91" rx="42" ry="6" fill="rgba(0,0,0,.25)"/>${found}${body}${construct ? artScaffold(L === 0 ? 'new' : construct, now) : ''}</svg>`;
+      }
+
+      function emptyPlotSvg(cls = 'w-full h-full') {
+        return `<svg viewBox="0 0 100 100" class="${cls}" aria-hidden="true"><ellipse cx="50" cy="78" rx="38" ry="12" fill="rgba(120,90,50,.25)" stroke="#8a7a5a" stroke-width="1.2" stroke-dasharray="4 3"/><path d="M18 76V62M82 76V62M50 90V76" stroke="#8b5a2b" stroke-width="2" stroke-linecap="round"/><path d="M18 64Q50 74 82 64" stroke="#c9a46f" stroke-width="1.2" fill="none" stroke-dasharray="2 2"/><path d="M50 40V58M41 49H59" stroke="#7a6a4a" stroke-width="3.4" stroke-linecap="round"/></svg>`;
+      }
+
+      const ART_GROUND = 'background:linear-gradient(180deg,#e6f4c4 0%,#b7d37a 62%,#8fb660 100%)';
+
       function wallPanelHtml(v, cap) {
         const es = effectiveSlot(v, v.slots.find((s) => s.id === WALL_SLOT_ID));
         const c = BUILDING_CONFIG.city_wall;
@@ -3044,6 +3230,7 @@
             <div class="text-2xl font-black">Nv.${es.builtLevel}${es.level > es.builtLevel ? ` <span class="text-xs font-bold opacity-80">→ ${es.level}</span>` : ''}</div>
           </div>
           <div class="p-4 space-y-3">
+            <div class="relative h-36 rounded-xl overflow-hidden border border-stone-300" style="${ART_GROUND}">${buildingArtSvg('city_wall', es.builtLevel, Date.now(), es.level > es.builtLevel ? (es.builtLevel === 0 ? 'new' : 'up') : null, 'absolute inset-0 w-full h-full')}</div>
             <p class="text-xs text-stone-600">${c.desc}</p>
             <div class="text-xs bg-stone-100 p-3 rounded-xl border border-stone-300 space-y-1">
               <div>Agora (Nv.${cur.lvl}): <strong>+${cur.pct}% defesa • +${cur.flat} base • -${cur.loot}% perdas</strong></div>
@@ -3099,7 +3286,7 @@
               <div class="lg:col-span-7 bg-stone-50 rounded-2xl border border-stone-300 p-4 shadow-sm space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h2 class="font-bold text-base text-stone-800">Mercado &amp; Caravanas entre Aldeias</h2>
+                    <div class="flex items-center gap-2.5"><span class="relative w-12 h-12 shrink-0 rounded-lg overflow-hidden border border-stone-300" style="${ART_GROUND}">${buildingArtSvg('marketplace', Math.max(1, cap.marketLvl), now, null, 'absolute inset-0 w-full h-full')}</span><h2 class="font-bold text-base text-stone-800">Mercado &amp; Caravanas entre Aldeias</h2></div>
                     <p class="text-xs text-stone-500">Mercado Nv.${cap.marketLvl} • Capacidade da Caravana: <strong>${fmtNum(cap.merchantCap)}</strong> recursos (Bônus Aliança Vel.: +${alBonus.merchantPct}%)</p>
                   </div>
                 </div>
@@ -3229,7 +3416,7 @@
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
               <div class="lg:col-span-7 bg-stone-50 rounded-2xl border border-stone-300 p-4 shadow-sm space-y-4">
                 <div>
-                  <h2 class="font-bold text-base text-stone-800">Diplomacia &amp; Aliança</h2>
+                  <div class="flex items-center gap-2.5"><span class="relative w-12 h-12 shrink-0 rounded-lg overflow-hidden border border-stone-300" style="${ART_GROUND}">${buildingArtSvg('embassy', Math.max(1, cap.embassyLvl), now, null, 'absolute inset-0 w-full h-full')}</span><h2 class="font-bold text-base text-stone-800">Diplomacia &amp; Aliança</h2></div>
                   <p class="text-xs text-stone-500">Embaixada Nv.${cap.embassyLvl} • Bônus globais aplicados a todas as suas aldeias.</p>
                 </div>
 
@@ -3421,7 +3608,7 @@
               <div class="lg:col-span-7 bg-stone-50 rounded-2xl border border-stone-300 p-4 shadow-sm space-y-3.5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h2 class="font-bold text-base text-stone-800">Quartel &amp; Colonização</h2>
+                    <div class="flex items-center gap-2.5"><span class="relative w-12 h-12 shrink-0 rounded-lg overflow-hidden border border-stone-300" style="${ART_GROUND}">${buildingArtSvg('barracks', Math.max(1, barLvl), now, null, 'absolute inset-0 w-full h-full')}</span><span class="relative w-12 h-12 shrink-0 rounded-lg overflow-hidden border border-stone-300" style="${ART_GROUND}">${buildingArtSvg('residence', Math.max(1, resLvl), now, null, 'absolute inset-0 w-full h-full')}</span><h2 class="font-bold text-base text-stone-800">Quartel &amp; Colonização</h2></div>
                     <p class="text-xs text-stone-500">Quartel Nv.${barLvl} • Residência Nv.${resLvl} • Bônus Ataque Aliança: <strong class="text-sky-700">+${alBonus.atkPct}%</strong> • Consumo: <strong class="text-red-700">-${prod.upkeep}/h</strong></p>
                   </div>
                 </div>
@@ -3626,10 +3813,11 @@
                       const sel = s.id === slot.id;
                       const es = effectiveSlot(v, s);
                       if (!es.buildingType) {
-                        return `<button data-slot="${s.id}" class="slot-btn aspect-square rounded-xl border-2 border-dashed p-1.5 flex flex-col items-center justify-center text-center cursor-pointer ${sel ? 'bg-amber-50 border-amber-500 text-amber-900' : 'bg-stone-100 border-stone-300 text-stone-500'}"><span class="text-base leading-none">+</span><span class="text-[10px] font-bold">Vazio #${s.id}</span></button>`;
+                        return `<button data-slot="${s.id}" class="slot-btn relative aspect-square rounded-xl overflow-hidden border-2 cursor-pointer ${sel ? 'ring-4 ring-amber-400 border-amber-500' : 'border-stone-300'}" style="background:linear-gradient(180deg,#eef3e0,#d5dfb8)">${emptyPlotSvg('absolute left-0 top-0 w-full h-[84%]')}<span class="absolute bottom-0 inset-x-0 text-center text-[9px] font-bold bg-black/45 text-white py-0.5">Vazio #${s.id}</span></button>`;
                       }
                       const c = BUILDING_CONFIG[es.buildingType];
-                      return `<button data-slot="${s.id}" class="slot-btn aspect-square rounded-xl bg-gradient-to-br ${c.grad} border-2 p-1.5 text-white flex flex-col items-center justify-between text-center cursor-pointer ${sel ? 'ring-4 ring-amber-400' : ''}"><span class="text-[9px] font-bold self-end bg-black/30 px-1 rounded">Nv.${s.level}${es.level > s.level ? '→' + es.level : ''}</span><span class="text-[11px] font-bold leading-tight">${c.name}</span><span class="text-[8px] opacity-75">#${s.id}</span></button>`;
+                      const cons = es.level > s.level ? (s.level === 0 ? 'new' : 'up') : null;
+                      return `<button data-slot="${s.id}" class="slot-btn relative aspect-square rounded-xl overflow-hidden border-2 cursor-pointer ${sel ? 'ring-4 ring-amber-400 border-amber-500' : 'border-stone-400'}" style="${ART_GROUND}">${buildingArtSvg(es.buildingType, s.level, now, cons, 'absolute left-0 top-0 w-full h-[84%]')}<span class="absolute top-0.5 right-0.5 text-[9px] font-extrabold bg-black/65 text-white px-1 rounded">Nv.${s.level}${es.level > s.level ? '→' + es.level : ''}</span><span class="absolute bottom-0 inset-x-0 text-center text-[9px] font-bold bg-black/55 text-white py-0.5 px-0.5 truncate">${c.name}</span></button>`;
                     })
                     .join('')}
                   </div>
@@ -3645,6 +3833,7 @@
                         const sec = bldSec(slot.buildingType, nextLvl, cap.speedMult);
                         const ok = slot.level < MAX_BUILDING_LEVEL && canAfford(v.resources, cost) && v.queue.length < MAX_QUEUE_SIZE && (slot.buildingType !== 'city_wall' || slot.level > 0 || checkReqs('city_wall', v).unlocked);
                         return `
+                          <div class="relative h-40 rounded-xl overflow-hidden border border-stone-300" style="${ART_GROUND}">${buildingArtSvg(slot.buildingType, slot.builtLevel, now, slot.level > slot.builtLevel ? (slot.builtLevel === 0 ? 'new' : 'up') : null, 'absolute inset-0 w-full h-full')}</div>
                           <h3 class="font-bold text-lg text-stone-900">${c.name} (Nv.${slot.builtLevel}${slot.level > slot.builtLevel ? ` → ${slot.level} na fila` : ''})</h3>
                           <p class="text-xs text-stone-600">${c.desc}</p>
                           ${
@@ -3682,7 +3871,7 @@
                            const cost = bldCost(bt, 1);
                            const ok = av.canBuild && canAfford(v.resources, cost) && v.queue.length < MAX_QUEUE_SIZE;
                            return `<div class="p-3 rounded-xl border border-stone-200 bg-stone-50 space-y-1.5">
-                             <div class="flex justify-between items-center"><strong class="text-xs text-stone-900">${c.name}</strong><span class="text-[11px] text-amber-800 font-semibold">${c.tagline}</span></div>
+                             <div class="flex items-center gap-2.5"><span class="relative w-14 h-14 shrink-0 rounded-lg overflow-hidden border border-stone-300" style="${ART_GROUND}">${buildingArtSvg(bt, 3, now, null, 'absolute inset-0 w-full h-full')}</span><div class="min-w-0"><strong class="text-xs text-stone-900 block">${c.name}</strong><span class="text-[11px] text-amber-800 font-semibold">${c.tagline}</span></div></div>
                              <div class="text-[11px] text-stone-600">${cost.wood} Mad • ${cost.clay} Bar • ${cost.iron} Fer • ${cost.crop} Cer</div>
                              ${av.reqStatus.map((rq) => `<div class="text-[11px] font-semibold inline-flex items-center gap-1 mr-2 ${rq.ok ? 'text-emerald-700' : 'text-red-700'}">${svgIcon(rq.ok ? 'check' : 'cross', 'w-3 h-3')}<span>${rq.label}</span></div>`).join('')}
                              <button data-build="${bt}" ${ok ? '' : 'disabled'} class="btn-build w-full py-1.5 rounded-lg text-xs font-bold cursor-pointer ${ok ? 'bg-amber-600 hover:bg-amber-500 text-white' : 'bg-stone-200 text-stone-400 cursor-not-allowed'}">${av.canBuild ? 'Construir' : av.reason}</button>
@@ -3829,6 +4018,25 @@
         return biomeRadarUrlCache;
       }
 
+      function tileConfirmHtml(v, t, kind) {
+        const dist = Math.hypot(t.x - v.x, t.y - v.y);
+        const sec = Math.max(4, Math.round((Math.max(1, dist) / (kind === 'settle' ? 10 : 14)) * 3600));
+        const combat = ['legionnaire', 'spearman', 'praetorian', 'equites', 'scout', 'catapult'].reduce((n, u) => n + (v.troops[u] || 0), 0);
+        const title = kind === 'settle' ? 'Confirmar fundação de nova aldeia?' : t.type === 'oasis' ? 'Confirmar ataque ao oásis?' : 'Confirmar saque?';
+        const body =
+          kind === 'settle'
+            ? `<strong>3 Colonizadores</strong> partirão de <strong>${esc(v.name)}</strong> para (${t.x}|${t.y}). Viagem de ida: <strong>${fmtTime(sec)}</strong>. Eles não voltam: a aldeia é fundada ao chegar.`
+            : `<strong>Todas as tropas de combate (${combat} unidades)</strong> sairão de <strong>${esc(v.name)}</strong> para (${t.x}|${t.y}) e a aldeia ficará sem elas. Chegada em <strong>${fmtTime(sec)}</strong>.`;
+        return `<div id="tileConfirm" class="p-3 rounded-xl border-2 border-amber-400 bg-amber-50 text-amber-950 space-y-2">
+          <div class="font-bold inline-flex items-center gap-1.5">${svgIcon('alert', 'w-4 h-4')}<span>${title}</span></div>
+          <p>${body}</p>
+          <div class="flex gap-2">
+            <button id="btnConfirmCancel" class="flex-1 py-2 rounded-xl bg-stone-200 hover:bg-stone-300 text-stone-800 font-bold cursor-pointer">Voltar</button>
+            <button id="${kind === 'settle' ? 'btnSettleHere' : 'btnAttackHere'}" class="flex-1 py-2 rounded-xl ${kind === 'settle' ? 'bg-purple-700 hover:bg-purple-600' : 'bg-red-700 hover:bg-red-600'} text-white font-bold cursor-pointer">Confirmar envio</button>
+          </div>
+        </div>`;
+      }
+
       function renderTileModal(v, now) {
         const t = ui.inspectedTile;
         const dist = Math.hypot(t.x - v.x, t.y - v.y).toFixed(1);
@@ -3874,10 +4082,10 @@
                           <div class="inline-flex items-center gap-1.5 ${hasRes ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}">${svgIcon(hasRes ? 'check' : 'cross', 'w-3.5 h-3.5')}<span>Residência Nv. 5+ (Atual: Nv.${resLvl})</span></div>
                           <div class="inline-flex items-center gap-1.5 ${hasSettlers ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}">${svgIcon(hasSettlers ? 'check' : 'cross', 'w-3.5 h-3.5')}<span>3 Colonizadores treinados no Quartel (Atual: ${v.troops.settler}/3)</span></div>
                         </div>
-                        <button id="btnSettleHere" ${canSettle ? '' : 'disabled'} class="w-full py-2.5 rounded-xl font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${canSettle ? 'bg-purple-700 hover:bg-purple-600 text-white' : 'bg-stone-200 text-stone-400 cursor-not-allowed'}">
+                        ${ui.tileConfirm === 'settle' && canSettle ? tileConfirmHtml(v, t, 'settle') : `<button id="btnAskSettle" ${canSettle ? '' : 'disabled'} class="w-full py-2.5 rounded-xl font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${canSettle ? 'bg-purple-700 hover:bg-purple-600 text-white' : 'bg-stone-200 text-stone-400 cursor-not-allowed'}">
                           ${svgIcon('settler', 'w-4 h-4')}
                           <span>${canSettle ? 'Enviar 3 Colonizadores e Fundar Aldeia' : 'Treine 3 Colonizadores para Fundar'}</span>
-                        </button>
+                        </button>`}
                       </div>`
                     : ''
                 }
@@ -3888,7 +4096,7 @@
                 }
                 ${
                   canAttack
-                    ? `<button id="btnAttackHere" class="w-full py-2.5 rounded-xl bg-red-700 hover:bg-red-600 text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer">${svgIcon('nav_barracks', 'w-4 h-4')}<span>Enviar Tropas (${t.type === 'oasis' ? 'Conquistar Oásis' : 'Saquear'})</span></button>`
+                    ? `${ui.tileConfirm === 'attack' ? tileConfirmHtml(v, t, 'attack') : `<button id="btnAskAttack" class="w-full py-2.5 rounded-xl bg-red-700 hover:bg-red-600 text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer">${svgIcon('nav_barracks', 'w-4 h-4')}<span>Enviar Tropas (${t.type === 'oasis' ? 'Conquistar Oásis' : 'Saquear'})</span></button>`}`
                     : ''
                 }
               </div>
@@ -4408,11 +4616,21 @@
         }
 
         const closeTile = document.getElementById('closeTileModal');
-        if (closeTile) closeTile.onclick = () => { ui.inspectedTile = null; render(); };
+        if (closeTile) closeTile.onclick = () => { ui.inspectedTile = null; ui.tileConfirm = null; render(); };
+
+        const askGuard = () => Date.now() < (ui.modalOpenedAt || 0);
+        const askSettle = document.getElementById('btnAskSettle');
+        if (askSettle) askSettle.onclick = () => { if (askGuard()) return; ui.tileConfirm = 'settle'; ui.confirmArmedAt = Date.now() + 600; render(); };
+        const askAttack = document.getElementById('btnAskAttack');
+        if (askAttack) askAttack.onclick = () => { if (askGuard()) return; ui.tileConfirm = 'attack'; ui.confirmArmedAt = Date.now() + 600; render(); };
+        const cancelConfirm = document.getElementById('btnConfirmCancel');
+        if (cancelConfirm) cancelConfirm.onclick = () => { ui.tileConfirm = null; render(); };
 
         const btnSettle = document.getElementById('btnSettleHere');
         if (btnSettle) {
           btnSettle.onclick = () => {
+            if (Date.now() < (ui.confirmArmedAt || 0)) return;
+            ui.tileConfirm = null;
             const t = ui.inspectedTile;
             const alreadyVillage = state.villages.some((vl) => vl.x === t.x && vl.y === t.y);
             const alreadySettling = state.marches.some(
@@ -4451,6 +4669,8 @@
         const btnAtk = document.getElementById('btnAttackHere');
         if (btnAtk) {
           btnAtk.onclick = () => {
+            if (Date.now() < (ui.confirmArmedAt || 0)) return;
+            ui.tileConfirm = null;
             if (Date.now() < (state.peaceEndsAt || 0)) {
               setToast('Período de paz de 21 dias ativo!', true);
               return;
