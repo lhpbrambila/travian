@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Travian Idle v1.7.2 — Cloud Save (Supabase)</title>
+  <title>Travian Idle v1.7.3 — Cloud Save (Supabase)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -19,6 +19,7 @@
       -ms-overflow-style: none;
       scrollbar-width: none;
     }
+    button, select, input, summary { touch-action: manipulation; }
     /* Cena da aldeia (aba Campos) */
     .fv-sway { transform-box: fill-box; transform-origin: 50% 100%; animation: fvSway 3.4s ease-in-out infinite; }
     @keyframes fvSway { 0%, 100% { transform: rotate(-2.5deg); } 50% { transform: rotate(2.5deg); } }
@@ -48,7 +49,7 @@
 
   <script>
     // ========================================================================
-    // TRAVIAN IDLE V1.7.2 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
+    // TRAVIAN IDLE V1.7.3 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
     // ========================================================================
     (function () {
       // Credenciais do Supabase configuradas:
@@ -2700,6 +2701,81 @@
         drawMap();
       }
 
+      // ====================================================================
+      // ATUALIZAÇÃO INCREMENTAL DO DOM (V1.7.3)
+      // Em vez de reconstruir todo o #app a cada segundo (o que derrubava o teclado, perdia
+      // cliques e tirava o foco), os nós existentes são mantidos e só o que mudou é alterado.
+      // ====================================================================
+      const MORPH_KEEP_CHILDREN = new Set(['mapCanvasHost', 'mapInfo', 'mapCoords']); // conteúdo gerido por JS
+      const MORPH_ANIM_STYLE = /^animation-delay:-[\d.]+s$/;
+
+      function morphSyncAttrs(a, b) {
+        const focused = a === document.activeElement;
+        for (const at of Array.from(b.attributes)) {
+          if (at.name === 'value' && focused) continue;
+          if (at.name === 'style' && MORPH_ANIM_STYLE.test(at.value) && MORPH_ANIM_STYLE.test(a.getAttribute('style') || '')) continue; // não reinicia animações
+          if (a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value);
+        }
+        for (const at of Array.from(a.attributes)) {
+          if (!b.hasAttribute(at.name)) a.removeAttribute(at.name);
+        }
+      }
+
+      function morphElement(a, b) {
+        const oldId = a.getAttribute('id');
+        if (a.getAttribute('id') !== b.getAttribute('id') || a.getAttribute('class') !== b.getAttribute('class')) {
+          // o papel do elemento pode ter mudado: descarta handlers antigos (bindEvents religa os atuais)
+          a.onclick = a.oninput = a.onchange = a.onkeydown = null;
+        }
+        morphSyncAttrs(a, b);
+        const tag = a.tagName;
+        const focused = a === document.activeElement;
+        if (MORPH_KEEP_CHILDREN.has(a.id)) {
+          if (oldId !== a.id) a.textContent = ''; // nó reaproveitado de outra aba: não herda conteúdo antigo
+          return;
+        }
+        if (tag === 'TEXTAREA') {
+          if (!focused && a.value !== b.value) a.value = b.value;
+          return;
+        }
+        morphChildren(a, b);
+        if (tag === 'INPUT') {
+          if (!focused) {
+            const nv = b.getAttribute('value') || '';
+            if (a.value !== nv) a.value = nv;
+          }
+        } else if (tag === 'SELECT') {
+          if (!focused && a.value !== b.value) a.value = b.value;
+        }
+      }
+
+      function morphChildren(from, to) {
+        const fc = Array.from(from.childNodes);
+        const tc = Array.from(to.childNodes);
+        const n = Math.max(fc.length, tc.length);
+        for (let i = 0; i < n; i++) {
+          const a = fc[i];
+          const b = tc[i];
+          if (!b) {
+            from.removeChild(a);
+          } else if (!a) {
+            from.appendChild(document.importNode(b, true));
+          } else if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) {
+            from.replaceChild(document.importNode(b, true), a);
+          } else if (a.nodeType === 3 || a.nodeType === 8) {
+            if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue;
+          } else {
+            morphElement(a, b);
+          }
+        }
+      }
+
+      function morphInto(root, html) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = html;
+        morphChildren(root, tpl.content);
+      }
+
       function render() {
         const prevCatalog = document.getElementById('buildingCatalogList');
         if (prevCatalog) {
@@ -2737,12 +2813,12 @@
                <span>Entrar / Nuvem</span>
              </button>`;
 
-        root.innerHTML = `
+        morphInto(root, `
           <header class="sticky top-0 z-30 bg-stone-900 text-stone-100 border-b border-stone-700 shadow-lg">
             <div class="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2 min-w-0">
-                  <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.7.2</span>
+                  <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.7.3</span>
                   ${
                     state.alliance
                       ? `<span class="px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200 text-[11px] font-extrabold">[${esc(state.alliance.tag)}] Nv.${Number(state.alliance.level) || 1}</span>`
@@ -2857,7 +2933,7 @@
 
           ${ui.inspectedTile ? renderTileModal(v, now) : ''}
           ${ui.showSave ? renderSaveModal() : ''}
-        `;
+        `);
 
         const nextCatalog = document.getElementById('buildingCatalogList');
         if (nextCatalog && ui.catalogScrollTop > 0) {
