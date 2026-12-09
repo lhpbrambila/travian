@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Travian Idle v1.7.3 — Cloud Save (Supabase)</title>
+  <title>Travian Idle v1.7.6 — Cloud Save (Supabase)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -49,7 +49,7 @@
 
   <script>
     // ========================================================================
-    // TRAVIAN IDLE V1.7.3 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
+    // TRAVIAN IDLE V1.7.6 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
     // ========================================================================
     (function () {
       // Credenciais do Supabase configuradas:
@@ -67,6 +67,11 @@
       const MAX_BUILDING_LEVEL = 10;
       const MAX_QUEUE_SIZE = 2;
       const BASE_STORAGE = 800;
+      const merchantsBusy = (st, villageId) =>
+        (st.tradeCaravans || []).reduce(
+          (s, c) => s + (c.fromVillageId === villageId ? (c.cargo.wood || 0) + (c.cargo.clay || 0) + (c.cargo.iron || 0) + (c.cargo.crop || 0) : 0),
+          0
+        );
       const MERCHANT_EXCHANGE_RATE = 0.75; // 200 por 150
 
       const FIELD_PROD_TABLE = [5, 12, 22, 38, 62, 96, 145, 215, 310, 440, 620];
@@ -179,7 +184,7 @@
         embassy: {
           name: 'Embaixada',
           tagline: 'Libera Aliança e bônus globais',
-          desc: 'Permite fundar sua Aliança, recrutar comandantes aliados e evoluir bônus permanentes de produção, ataque e comércio.',
+          desc: 'Permite fundar sua Aliança, recrutar comandantes aliados (1 por nível, até o Nv.5) e evoluir bônus permanentes de produção, ataque e comércio. A partir do Nv.6, cada nível reforça em +5% todos os bônus da Aliança (Nv.10: +25%).',
           baseCost: { wood: 180, clay: 150, iron: 130, crop: 70 },
           baseTime: 30,
           allowMultiple: false,
@@ -189,7 +194,7 @@
         barracks: {
           name: 'Quartel',
           tagline: 'Treina tropas e armas de cerco',
-          desc: 'Permite recrutar Infantaria, Lanceiros, Guarda Pretoriana (Nv.3), Cavalaria, Espiões e Catapultas (Nv.5).',
+          desc: 'Permite recrutar Infantaria, Lanceiros, Guarda Pretoriana (Nv.3), Cavalaria, Espiões e Catapultas (Nv.5). Cada nível acima do 1 reduz em 3% o tempo de treino das tropas (Nv.10: -27%).',
           baseCost: { wood: 210, clay: 140, iron: 260, crop: 120 },
           baseTime: 32,
           allowMultiple: false,
@@ -222,7 +227,7 @@
         residence: {
           name: 'Residência',
           tagline: 'Libera Colonizadores (Nv.5+)',
-          desc: 'Permite recrutar Colonizadores para fundar novas aldeias pelo mundo.',
+          desc: 'Permite recrutar Colonizadores (Nv.5) para fundar novas aldeias. A partir do Nv.6, cada nível reduz em 10% o tempo de treino dos Colonizadores (Nv.10: -50%).',
           baseCost: { wood: 580, clay: 460, iron: 350, crop: 180 },
           baseTime: 45,
           allowMultiple: false,
@@ -605,10 +610,12 @@
           return { prodPct: 0, atkPct: 0, merchantPct: 0 };
         }
         const lvl = Math.max(1, Number(alliance.level) || 1);
+        const boost = 1 + 0.05 * Math.max(0, Math.min(5, (Number(alliance.embLvl) || 0) - 5));
+        const r1 = (x) => Math.round(x * 10) / 10;
         return {
-          prodPct: lvl * 4,
-          atkPct: lvl * 5,
-          merchantPct: lvl * 10,
+          prodPct: r1(lvl * 4 * boost),
+          atkPct: r1(lvl * 5 * boost),
+          merchantPct: r1(lvl * 10 * boost),
         };
       }
 
@@ -1271,6 +1278,12 @@
         let nextRaid = prev.nextRaidCheckAt || prev.lastUpdated + 120000;
         const reports = [...(prev.reports || [])];
         const alliance = prev.alliance ? { ...prev.alliance, members: [...(prev.alliance.members || [])] } : null;
+        if (alliance) {
+          alliance.embLvl = villages.reduce(
+            (m, vl) => vl.slots.reduce((mm, s) => (s.buildingType === 'embassy' ? Math.max(mm, s.level) : mm), m),
+            0
+          );
+        }
         let event = null;
 
         // 1. Treinamento de tropas
@@ -1577,7 +1590,9 @@
             marches,
             tradeCaravans: caravans,
             alliance,
-            reports: reports.slice(0, 30),
+            reports: reports
+              .filter((r) => !r.ts || targetNow - r.ts < (r.read ? 24 : 168) * 3600000)
+              .slice(0, 30),
             progressAt: prev.progressAt || 0,
             timeScale: 1,
             lastUpdated: targetNow,
@@ -2702,7 +2717,7 @@
       }
 
       // ====================================================================
-      // ATUALIZAÇÃO INCREMENTAL DO DOM (V1.7.3)
+      // ATUALIZAÇÃO INCREMENTAL DO DOM (V1.7.4)
       // Em vez de reconstruir todo o #app a cada segundo (o que derrubava o teclado, perdia
       // cliques e tirava o foco), os nós existentes são mantidos e só o que mudou é alterado.
       // ====================================================================
@@ -2818,7 +2833,7 @@
             <div class="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2 min-w-0">
-                  <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.7.3</span>
+                  <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.7.6</span>
                   ${
                     state.alliance
                       ? `<span class="px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200 text-[11px] font-extrabold">[${esc(state.alliance.tag)}] Nv.${Number(state.alliance.level) || 1}</span>`
@@ -2914,7 +2929,7 @@
                 { id: 'market', label: 'Mercado', icon: 'nav_market', badge: (state.tradeCaravans || []).length > 0 ? `${state.tradeCaravans.length}` : '' },
                 { id: 'alliance', label: 'Aliança', icon: 'nav_alliance', badge: state.alliance ? `Nv.${state.alliance.level}` : '' },
                 { id: 'map', label: 'Mapa', icon: 'nav_map', badge: v.oases.length > 0 ? `${v.oases.length}` : '' },
-                { id: 'reports', label: 'Relatórios', icon: 'nav_reports', badge: state.reports.length > 0 ? `${state.reports.length}` : '' },
+                { id: 'reports', label: 'Relatórios', icon: 'nav_reports', badge: state.reports.filter((r) => !r.read).length > 0 ? `${state.reports.filter((r) => !r.read).length}` : '' },
               ]
                 .map(
                   (t) => `
@@ -3338,11 +3353,13 @@
             (Number(ui.tradeCrop) || 0);
 
           const hasMarket = cap.marketLvl > 0;
+          const busyCap = merchantsBusy(state, v.id);
+          const freeCap = Math.max(0, cap.merchantCap - busyCap);
           const canSendCargo =
             hasMarket &&
             selectedDest &&
             totalCargo > 0 &&
-            totalCargo <= cap.merchantCap &&
+            totalCargo <= freeCap &&
             v.resources.wood >= (Number(ui.tradeWood) || 0) &&
             v.resources.clay >= (Number(ui.tradeClay) || 0) &&
             v.resources.iron >= (Number(ui.tradeIron) || 0) &&
@@ -3363,7 +3380,7 @@
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div class="flex items-center gap-2.5"><span class="relative w-12 h-12 shrink-0 rounded-lg overflow-hidden border border-stone-300" style="${ART_GROUND}">${buildingArtSvg('marketplace', Math.max(1, cap.marketLvl), now, null, 'absolute inset-0 w-full h-full')}</span><h2 class="font-bold text-base text-stone-800">Mercado &amp; Caravanas entre Aldeias</h2></div>
-                    <p class="text-xs text-stone-500">Mercado Nv.${cap.marketLvl} • Capacidade da Caravana: <strong>${fmtNum(cap.merchantCap)}</strong> recursos (Bônus Aliança Vel.: +${alBonus.merchantPct}%)</p>
+                    <p class="text-xs text-stone-500">Mercado Nv.${cap.marketLvl} • Capacidade da Caravana: <strong>${fmtNum(cap.merchantCap)}</strong> recursos no total • Em trânsito: <strong>${fmtNum(busyCap)}</strong> • Disponível: <strong class="${freeCap > 0 ? 'text-emerald-700' : 'text-red-600'}">${fmtNum(freeCap)}</strong> (Bônus Aliança Vel.: +${alBonus.merchantPct}%)</p>
                   </div>
                 </div>
 
@@ -3405,15 +3422,15 @@
                                   <span class="font-bold text-[11px] inline-flex items-center gap-1">${svgIcon(item.icon, 'w-3 h-3')}<span>${item.label}</span></span>
                                   <button data-fillres="${item.stateKey}" class="btn-fill-res text-[10px] font-bold text-amber-700 hover:underline cursor-pointer">Máx</button>
                                 </div>
-                                <input data-tradeinput="${item.stateKey}" type="number" min="0" max="${cap.merchantCap}" value="${ui[item.stateKey]}" class="trade-input w-full px-2 py-1 rounded border border-stone-300 font-mono text-xs bg-white" />
+                                <input data-tradeinput="${item.stateKey}" type="number" min="0" max="${freeCap}" value="${ui[item.stateKey]}" class="trade-input w-full px-2 py-1 rounded border border-stone-300 font-mono text-xs bg-white" />
                               </div>`
                             )
                             .join('')}
                         </div>
 
                         <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-                          <span class="font-bold ${totalCargo > cap.merchantCap ? 'text-red-600' : 'text-stone-700'}">
-                            Carga selecionada: ${fmtNum(totalCargo)} / ${fmtNum(cap.merchantCap)}
+                          <span class="font-bold ${totalCargo > freeCap ? 'text-red-600' : 'text-stone-700'}">
+                            Carga selecionada: ${fmtNum(totalCargo)} / ${fmtNum(freeCap)} disponíveis
                           </span>
                           <div class="flex gap-2">
                             <button id="btnClearTrade" class="px-3 py-2 rounded-lg bg-stone-200 hover:bg-stone-300 text-stone-800 font-bold cursor-pointer">Limpar</button>
@@ -3493,7 +3510,7 @@
               <div class="lg:col-span-7 bg-stone-50 rounded-2xl border border-stone-300 p-4 shadow-sm space-y-4">
                 <div>
                   <div class="flex items-center gap-2.5"><span class="relative w-12 h-12 shrink-0 rounded-lg overflow-hidden border border-stone-300" style="${ART_GROUND}">${buildingArtSvg('embassy', Math.max(1, cap.embassyLvl), now, null, 'absolute inset-0 w-full h-full')}</span><h2 class="font-bold text-base text-stone-800">Diplomacia &amp; Aliança</h2></div>
-                  <p class="text-xs text-stone-500">Embaixada Nv.${cap.embassyLvl} • Bônus globais aplicados a todas as suas aldeias.</p>
+                  <p class="text-xs text-stone-500">Embaixada Nv.${cap.embassyLvl} • Bônus globais aplicados a todas as suas aldeias.${cap.embassyLvl > 5 ? ` Reforço da Embaixada: <strong class="text-emerald-700">+${(Math.min(5, cap.embassyLvl - 5)) * 5}%</strong> nos bônus da Aliança.` : cap.embassyLvl > 0 ? ' Nv.6+ reforça os bônus da Aliança em +5% por nível.' : ''}</p>
                 </div>
 
                 ${
@@ -3716,7 +3733,7 @@
                     const maxAfford = unlocked ? getMaxAffordableUnits(v.resources, c.cost) : 0;
                     const qty = Math.max(1, Math.min(999, Math.floor(Number(ui.trainQty[u]) || 1)));
                     const totalCost = multiplyCost(c.cost, qty);
-                    const unitSec = Math.max(1, Math.round(c.trainSec * barSpeedMult));
+                    const unitSec = Math.max(1, Math.round(c.trainSec * (c.reqBuilding === 'residence' ? Math.max(0.5, 1 - Math.max(0, resLvl - 5) * 0.1) : barSpeedMult)));
                     const totalSec = unitSec * qty;
                     const ok = unlocked && canAfford(v.resources, totalCost);
                     const reqText =
@@ -3850,16 +3867,22 @@
         // ABA RELATÓRIOS
         // ====================================================================
         if (ui.tab === 'reports') {
+          const newIds = new Set(state.reports.filter((r) => !r.read).map((r) => r.id));
+          state.reports.forEach((r) => { r.read = true; });
           return `
             <div class="bg-white rounded-2xl border border-stone-300 p-4 shadow-sm space-y-3">
-              <h2 class="font-bold text-base text-stone-800">Relatórios de Batalha, Comércio e Colonização</h2>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="font-bold text-base text-stone-800">Relatórios de Batalha, Comércio e Colonização</h2>
+                ${state.reports.length > 0 ? `<button id="btnClearAllReports" class="px-3 py-1.5 rounded-lg bg-stone-200 hover:bg-red-100 text-stone-800 hover:text-red-800 text-xs font-bold cursor-pointer">Apagar todos</button>` : ''}
+              </div>
+              <p class="text-[11px] text-stone-500">Relatórios lidos somem sozinhos após 24 h (não lidos, após 7 dias). Mantemos os 30 mais recentes.</p>
               ${
                 state.reports.length === 0
                   ? `<p class="text-xs text-stone-500">Nenhum relatório ainda.</p>`
                   : state.reports
                       .map(
                         (r) => `<div class="p-3 rounded-xl border ${r.outcome === 'victory' ? 'bg-emerald-50/70 border-emerald-200' : 'bg-red-50/70 border-red-200'} space-y-1">
-                          <div class="flex items-center justify-between text-xs"><strong>${r.title}</strong><span class="font-bold uppercase">${r.outcome === 'victory' ? 'Concluído' : 'Derrota'}</span></div>
+                          <div class="flex items-center justify-between gap-2 text-xs"><strong>${newIds.has(r.id) ? '<span class="px-1.5 py-0.5 mr-1 rounded bg-amber-500 text-white text-[9px] font-extrabold">NOVO</span>' : ''}${r.title}</strong><span class="flex items-center gap-2"><span class="font-bold uppercase">${r.outcome === 'victory' ? 'Concluído' : 'Derrota'}</span><button data-delreport="${r.id}" aria-label="Apagar relatório" class="w-6 h-6 rounded bg-white/70 hover:bg-red-200 text-stone-600 font-bold cursor-pointer">✕</button></span></div>
                           <p class="text-xs text-stone-700">${r.info}</p>
                         </div>`
                       )
@@ -4322,11 +4345,27 @@
             const others = ['tradeWood', 'tradeClay', 'tradeIron', 'tradeCrop']
               .filter((k) => k !== sk)
               .reduce((s, k) => s + (Number(ui[k]) || 0), 0);
-            const remCap = Math.max(0, cap.merchantCap - others);
+            const remCap = Math.max(0, cap.merchantCap - merchantsBusy(state, v.id) - others);
             ui[sk] = Math.min(Math.floor(v.resources[rk]), remCap);
             render();
           };
         });
+
+        document.querySelectorAll('[data-delreport]').forEach((b) => {
+          b.onclick = () => {
+            state.reports = state.reports.filter((r) => r.id !== b.dataset.delreport);
+            saveNow();
+            render();
+          };
+        });
+        const btnClearAllReports = document.getElementById('btnClearAllReports');
+        if (btnClearAllReports) {
+          btnClearAllReports.onclick = () => {
+            state.reports = [];
+            saveNow();
+            render();
+          };
+        }
 
         const btnClearTrade = document.getElementById('btnClearTrade');
         if (btnClearTrade) {
@@ -4351,14 +4390,18 @@
               crop: Math.floor(Number(ui.tradeCrop) || 0),
             };
             const sum = cargo.wood + cargo.clay + cargo.iron + cargo.crop;
-            if (sum <= 0 || sum > cap.merchantCap || !canAfford(v.resources, cargo)) return;
+            const freeNow = cap.merchantCap - merchantsBusy(state, v.id);
+            if (sum <= 0 || sum > freeNow || !canAfford(v.resources, cargo)) {
+              if (sum > freeNow) setToast(`Mercadores ocupados! Capacidade livre: ${fmtNum(Math.max(0, freeNow))}.`);
+              return;
+            }
             v.resources = subRes(v.resources, cargo);
             const dist = Math.hypot(dest.x - v.x, dest.y - v.y);
             const bonusSpd = 1 + getAllianceBonuses(state.alliance).merchantPct / 100;
             const travelMs = Math.max(3000, Math.round((Math.max(1, dist) / (20 * bonusSpd)) * 3600000));
             state.tradeCaravans = state.tradeCaravans || [];
             state.tradeCaravans.push({
-              id: `car_${Date.now()}`,
+              id: `car_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
               fromVillageId: v.id,
               fromName: v.name,
               toVillageId: dest.id,
@@ -4645,7 +4688,8 @@
             const totalCost = multiplyCost(cfg.cost, qty);
             if (!canAfford(v.resources, totalCost)) return;
             const barLvl = v.slots.filter((s) => s.buildingType === 'barracks').reduce((m, s) => Math.max(m, s.level), 0);
-            const mult = Math.max(0.4, 1 - Math.max(0, barLvl - 1) * 0.03);
+            const resLvlNow = v.slots.filter((s) => s.buildingType === 'residence').reduce((m, s) => Math.max(m, s.level), 0);
+            const mult = cfg.reqBuilding === 'residence' ? Math.max(0.5, 1 - Math.max(0, resLvlNow - 5) * 0.1) : Math.max(0.4, 1 - Math.max(0, barLvl - 1) * 0.03);
             const tNow = Date.now();
             const trainStart = v.training
               .filter((t) => UNIT_CONFIG[t.unitType] && UNIT_CONFIG[t.unitType].reqBuilding === cfg.reqBuilding)
