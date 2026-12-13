@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Travian Idle v1.9.0</title>
+  <title>Travian Idle v1.9.1</title>
   <meta name="theme-color" content="#1c1917" />
   <meta name="description" content="Jogo idle de construção de aldeias, tropas e comércio. Instalável e com modo offline." />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -1669,7 +1669,7 @@ button, select, input, summary { touch-action: manipulation; }
   </script>
   <script>
 // ========================================================================
-// TRAVIAN IDLE V1.9.0 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
+// TRAVIAN IDLE V1.9.1 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
 // ========================================================================
 (function () {
   // Credenciais do Supabase configuradas:
@@ -4875,7 +4875,7 @@ button, select, input, summary { touch-action: manipulation; }
         <div class="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
-              <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.9.0</span>
+              <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.9.1</span>
               ${
                 state.alliance
                   ? `<span class="px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200 text-[11px] font-extrabold">[${esc(state.alliance.tag)}] Nv.${Number(state.alliance.level) || 1}</span>`
@@ -6608,7 +6608,8 @@ button, select, input, summary { touch-action: manipulation; }
             ${pactBlock ? `<div class="p-2.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 font-semibold">${pactBlock} Rompa o pacto na aba Aliança > Diplomacia para atacar.</div>` : ''}
             ${
               isPeace && (t.type === 'barbarian' || t.type === 'oasis')
-                ? `<div class="p-2.5 rounded-xl bg-sky-50 border border-sky-300 text-sky-900 font-semibold inline-flex items-center gap-1.5">${svgIcon('peace', 'w-4 h-4 shrink-0')}<span>Período de paz de 21 dias ativo: ataques e conquistas estão bloqueados.</span></div>`
+                ? `<div class="p-2.5 rounded-xl bg-sky-50 border border-sky-300 text-sky-900 font-semibold inline-flex items-center gap-1.5">${svgIcon('peace', 'w-4 h-4 shrink-0')}<span>Período de paz ativo (faltam ${Math.floor((state.peaceEndsAt - now) / 86400000)}d ${Math.floor(((state.peaceEndsAt - now) % 86400000) / 3600000)}h ${Math.floor(((state.peaceEndsAt - now) % 3600000) / 60000)}min): ataques e conquistas estão bloqueados. Espionagem e reforços continuam liberados.</span></div>
+                  ${ui.peaceConfirm ? `<div class="p-2.5 rounded-xl bg-amber-50 border border-amber-400 text-amber-950 space-y-1.5"><div class="font-semibold">Encerrar a paz agora? Não dá para voltar atrás: senhores vizinhos poderão atacar suas aldeias.</div><div class="flex gap-2"><button id="btnEndPeaceYes" class="flex-1 py-2 rounded-lg bg-red-700 hover:bg-red-600 text-white font-bold cursor-pointer">Sim, encerrar</button><button id="btnEndPeaceNo" class="flex-1 py-2 rounded-lg bg-stone-200 hover:bg-stone-300 font-bold cursor-pointer">Cancelar</button></div></div>` : `<button id="btnEndPeace" class="w-full py-2 rounded-xl bg-stone-200 hover:bg-stone-300 text-stone-800 text-xs font-bold cursor-pointer">Encerrar o período de paz agora</button>`}`
                 : ''
             }
             ${
@@ -6706,6 +6707,20 @@ button, select, input, summary { touch-action: manipulation; }
 
   function bindEvents(v, cap, now) {
     TI.xui.bind();
+    const bEP = document.getElementById('btnEndPeace');
+    if (bEP) bEP.onclick = () => { ui.peaceConfirm = true; render(); };
+    const bEPN = document.getElementById('btnEndPeaceNo');
+    if (bEPN) bEPN.onclick = () => { ui.peaceConfirm = false; render(); };
+    const bEPY = document.getElementById('btnEndPeaceYes');
+    if (bEPY) bEPY.onclick = () => {
+      const t0 = Date.now();
+      state.peaceEndsAt = t0;
+      state.nextRaidCheckAt = t0 + 90000;
+      ui.peaceConfirm = false;
+      saveNow();
+      setToast('Período de paz encerrado. Ataques e conquistas liberados!', false);
+      render();
+    };
     document.querySelectorAll('.nav-btn').forEach((btn) => {
       btn.onclick = () => {
         ui.tab = btn.dataset.tab;
@@ -7501,7 +7516,13 @@ button, select, input, summary { touch-action: manipulation; }
         document.activeElement.tagName === 'SELECT' ||
         document.activeElement.tagName === 'TEXTAREA');
 
-    if (res.event && res.event.toast) {
+    // Quando a paz acaba com a janela de um terreno aberta, atualiza a janela na hora
+    const peaceNow = Date.now() < (state.peaceEndsAt || 0);
+    const peaceJustEnded = ui.peaceWas === true && !peaceNow;
+    ui.peaceWas = peaceNow;
+    if (peaceJustEnded && ui.inspectedTile) {
+      render();
+    } else if (res.event && res.event.toast) {
       sfx.play(state.soundEnabled, res.event.sound);
       setToast(res.event.toast, res.event.sound === 'alert' || res.event.sound === 'defeat');
     } else if (!ui.showSave && !ui.inspectedTile && !isEditingForm && !mapInteracting) {
