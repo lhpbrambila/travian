@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Travian Idle v1.8.0</title>
+  <title>Travian Idle v1.9.0</title>
   <meta name="theme-color" content="#1c1917" />
   <meta name="description" content="Jogo idle de construção de aldeias, tropas e comércio. Instalável e com modo offline." />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -342,6 +342,20 @@ button, select, input, summary { touch-action: manipulation; }
     // Comércio e eventos
     { id: 'car3', cat: 'Comércio', title: 'Rota Comercial', desc: 'Envie 3 caravanas entre aldeias.', goal: 3, reward: r(450), cur: (s) => s.stats.caravansSent },
     { id: 'swap5', cat: 'Comércio', title: 'Bom Negociante', desc: 'Faça 5 trocas ou ofertas no mercado.', goal: 5, reward: r(500), cur: (s) => s.stats.swaps + s.stats.offersDone },
+    // Mundo vivo (v1.9)
+    { id: 'acad1', cat: 'Mundo', title: 'Estudioso', desc: 'Construa a Academia.', goal: 1, reward: r(500), cur: (s) => maxLvl(s, 'academy') },
+    { id: 'tech3', cat: 'Mundo', title: 'Pesquisador', desc: 'Conclua 3 pesquisas.', goal: 3, reward: r(900), cur: (s) => s.stats.researched },
+    { id: 'spy1', cat: 'Mundo', title: 'Olhos no Alvo', desc: 'Conclua 1 missão de espionagem.', goal: 1, reward: r(300), cur: (s) => s.stats.spies },
+    { id: 'spy5', cat: 'Mundo', title: 'Mestre Espião', desc: 'Conclua 5 missões de espionagem.', goal: 5, reward: r(800), cur: (s) => s.stats.spies },
+    { id: 'exp1', cat: 'Mundo', title: 'Aventureiro', desc: 'Vença 1 expedição.', goal: 1, reward: r(400), cur: (s) => s.stats.expWon },
+    { id: 'exp10', cat: 'Mundo', title: 'Lenda das Estradas', desc: 'Vença 10 expedições.', goal: 10, reward: r(2000), cur: (s) => s.stats.expWon },
+    { id: 'rein1', cat: 'Mundo', title: 'Solidariedade', desc: 'Envie reforços a outra aldeia sua.', goal: 1, reward: r(400), cur: (s) => s.stats.reinforced },
+    { id: 'gift3', cat: 'Mundo', title: 'Mão Aberta', desc: 'Presenteie senhores 3 vezes.', goal: 3, reward: r(450), cur: (s) => s.stats.gifts },
+    { id: 'pact1', cat: 'Mundo', title: 'Pacto Firmado', desc: 'Firme um pacto de não agressão.', goal: 1, reward: r(900), cur: (s) => s.stats.pacts },
+    { id: 'oasis2', cat: 'Mundo', title: 'Dono dos Oásis', desc: 'Tenha 2 oásis conquistados.', goal: 2, reward: r(1000), cur: (s) => (s.villages || []).reduce((n, v) => n + (v.oases || []).length, 0) },
+    { id: 'ren1', cat: 'Mundo', title: 'Novo Nome', desc: 'Renomeie uma colônia.', goal: 1, reward: r(200), cur: (s) => ((s.villages || []).some((v) => v.renamed) ? 1 : 0) },
+    { id: 'rank10', cat: 'Mundo', title: 'Entre os Dez', desc: 'Chegue ao top 10 do ranking.', goal: 1, reward: r(1500), cur: (s) => { const me = TI.world && TI.world.ranking(s, Date.now()).find((x) => x.you); return me && me.rank <= 10 ? 1 : 0; } },
+    { id: 'rank1', cat: 'Mundo', title: 'Senhor do Mundo', desc: 'Seja o número 1 do ranking.', goal: 1, reward: r(6000), cur: (s) => { const me = TI.world && TI.world.ranking(s, Date.now()).find((x) => x.you); return me && me.rank === 1 ? 1 : 0; } },
     { id: 'ev5', cat: 'Eventos', title: 'Testemunha do Destino', desc: 'Presencie 5 eventos aleatórios.', goal: 5, reward: r(500), cur: (s) => s.stats.eventsSeen },
   ];
 
@@ -372,7 +386,7 @@ button, select, input, summary { touch-action: manipulation; }
   const INTERVAL = 5 * 60000; // uma amostra a cada 5 min
   const MAX_SAMPLES = 288; // 24 horas
 
-  const DEFAULTS = { built: 0, trained: 0, battlesWon: 0, battlesLost: 0, defended: 0, breached: 0, lootGained: 0, lootLost: 0, troopsLost: 0, defLost: 0, caravansSent: 0, swaps: 0, offersDone: 0, eventsSeen: 0 };
+  const DEFAULTS = { built: 0, trained: 0, battlesWon: 0, battlesLost: 0, defended: 0, breached: 0, lootGained: 0, lootLost: 0, troopsLost: 0, defLost: 0, caravansSent: 0, swaps: 0, offersDone: 0, eventsSeen: 0, spies: 0, expeditions: 0, expWon: 0, reinforced: 0, researched: 0, gifts: 0, pacts: 0 };
 
   function esc(s) {
     return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -513,8 +527,1149 @@ button, select, input, summary { touch-action: manipulation; }
 
   </script>
   <script>
+/* Travian Idle — árvore de pesquisa da Academia (funções puras) */
+(function (root) {
+  const TI = (root.TI = root.TI || {});
+
+  // base: custo do nível 1; sec: tempo do nível 1 (segundos); per: efeito por nível
+  const TECHS = {
+    weapons: { name: 'Armamento', icon: 'catapult', max: 10, per: 5, effect: 'atk', unit: '% de ataque', desc: 'Armas melhores: mais ataque para todas as tropas.', base: { wood: 260, clay: 200, iron: 380, crop: 90 }, sec: 600 },
+    armor: { name: 'Armadura', icon: 'praetorian', max: 10, per: 5, effect: 'def', unit: '% de defesa', desc: 'Escudos e couraças: mais defesa em casa e em reforços.', base: { wood: 240, clay: 300, iron: 340, crop: 90 }, sec: 600 },
+    logistics: { name: 'Logística', icon: 'equites', max: 5, per: 6, effect: 'speed', unit: '% de velocidade', desc: 'Estradas e provisões: marchas e expedições mais rápidas.', base: { wood: 300, clay: 280, iron: 160, crop: 140 }, sec: 840 },
+    plunder: { name: 'Pilhagem', icon: 'legionnaire', max: 5, per: 6, effect: 'carry', unit: '% de carga', desc: 'Sacos e carroças: cada soldado carrega mais saque.', base: { wood: 260, clay: 240, iron: 200, crop: 120 }, sec: 780 },
+    espionage: { name: 'Espionagem', icon: 'scout', max: 5, per: 12, effect: 'spy', unit: '% de habilidade dos espiões', desc: 'Disfarces e códigos: espiões falham menos e informam melhor.', base: { wood: 200, clay: 180, iron: 120, crop: 80 }, sec: 720 },
+    medicine: { name: 'Medicina', icon: 'spearman', max: 5, per: 6, effect: 'loss', unit: '% menos baixas', desc: 'Curandeiros: menos baixas em ataques e expedições.', base: { wood: 220, clay: 260, iron: 140, crop: 220 }, sec: 780 },
+    cartography: { name: 'Cartografia', icon: 'nav_map', max: 5, per: 8, effect: 'adv', unit: '% de recompensa em expedições', desc: 'Mapas melhores: expedições rendem mais.', base: { wood: 280, clay: 260, iron: 180, crop: 120 }, sec: 780 },
+  };
+  const ORDER = ['weapons', 'armor', 'logistics', 'plunder', 'espionage', 'medicine', 'cartography'];
+
+  const lvlOf = (tech, id) => Math.max(0, Math.min(TECHS[id] ? TECHS[id].max : 0, Math.floor(Number(tech && tech[id]) || 0)));
+
+  TI.research = {
+    TECHS,
+    ORDER,
+    level: lvlOf,
+    // Custo para evoluir DO nível atual para o próximo
+    cost(id, curLvl) {
+      const t = TECHS[id];
+      const L = curLvl + 1;
+      const k = Math.pow(L, 1.55);
+      return { wood: Math.round(t.base.wood * k), clay: Math.round(t.base.clay * k), iron: Math.round(t.base.iron * k), crop: Math.round(t.base.crop * k) };
+    },
+    // Tempo (s) com a Academia: cada nível além do 1 reduz 4% (mínimo 50%)
+    seconds(id, curLvl, acadLvl) {
+      const t = TECHS[id];
+      const L = curLvl + 1;
+      const speed = Math.max(0.5, 1 - Math.max(0, (acadLvl || 1) - 1) * 0.04);
+      return Math.max(5, Math.round(t.sec * Math.pow(L, 1.4) * speed));
+    },
+    // Multiplicadores globais (1 = sem pesquisa)
+    mults(tech) {
+      const m = (id) => 1 + (lvlOf(tech, id) * TECHS[id].per) / 100;
+      return {
+        atk: m('weapons'),
+        def: m('armor'),
+        speed: m('logistics'),
+        carry: m('plunder'),
+        spy: m('espionage'),
+        loss: Math.max(0.3, 1 - (lvlOf(tech, 'medicine') * TECHS.medicine.per) / 100),
+        adv: m('cartography'),
+      };
+    },
+    // Por que não pode começar? Devolve texto ou null
+    blocker(id, tech, acadLvl, research, res) {
+      const t = TECHS[id];
+      if (!t) return 'Pesquisa desconhecida.';
+      if (!acadLvl) return 'Construa a Academia.';
+      const cur = lvlOf(tech, id);
+      if (cur >= t.max) return 'Nível máximo.';
+      if (research) return 'Já há uma pesquisa em andamento.';
+      if (cur + 1 > acadLvl) return `Requer Academia Nv.${cur + 1}.`;
+      const c = TI.research.cost(id, cur);
+      if (res && (res.wood < c.wood || res.clay < c.clay || res.iron < c.iron || res.crop < c.crop)) return 'Recursos insuficientes.';
+      return null;
+    },
+    // Pergaminho: reduz 2 h do tempo restante
+    SCROLL_SEC: 2 * 3600,
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+  </script>
+  <script>
+/* Travian Idle — mundo vivo: senhores NPC com personalidade, alianças simuladas,
+   diplomacia, espionagem, ranking e oásis (funções puras, testáveis em Node) */
+(function (root) {
+  const TI = (root.TI = root.TI || {});
+
+  function hashSeed(str) {
+    let h = 1779033703 ^ str.length;
+    for (let i = 0; i < str.length; i++) {
+      h = Math.imul(h ^ str.charCodeAt(i), 3432918353);
+      h = (h << 13) | (h >>> 19);
+    }
+    h = Math.imul(h ^ (h >>> 16), 2246822507);
+    h = Math.imul(h ^ (h >>> 13), 3266489909);
+    return (h ^ (h >>> 16)) >>> 0;
+  }
+  function rngOf(str) {
+    let a = hashSeed(str);
+    return function () {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+
+  // ---------------- Personalidades ----------------
+  const PERS = {
+    warlord: { id: 'warlord', label: 'Belicoso', icon: 'catapult', def: 1.25, loot: 1.0, spyDef: 1.2, regen: 1, baseRel: -30, raidW: 1, atk: 1.15, rate: 16, blurb: 'Guerreiro agressivo: defesa alta e gosta de atacar vizinhos hostis.' },
+    merchant: { id: 'merchant', label: 'Mercador', icon: 'nav_market', def: 0.8, loot: 1.4, spyDef: 0.8, regen: 1, baseRel: 15, raidW: 0, atk: 0.8, rate: 12, blurb: 'Defesa fraca e armazéns cheios. Adora presentes e nunca ataca.' },
+    turtle: { id: 'turtle', label: 'Defensivo', icon: 'nav_alliance', def: 1.6, loot: 0.9, spyDef: 1.0, regen: 0.5, baseRel: 0, raidW: 0, atk: 0.8, rate: 10, blurb: 'Fortaleza: defesa muito alta e recupera tropas rápido. Não ataca.' },
+    sly: { id: 'sly', label: 'Ardiloso', icon: 'scout', def: 1.0, loot: 1.1, spyDef: 2.0, regen: 1, baseRel: -5, raidW: 0.35, atk: 0.9, rate: 13, blurb: 'Espiões dele pegam os seus: informação imprecisa. Ataca só às vezes.' },
+  };
+  const PERS_ORDER = ['warlord', 'sly', 'merchant', 'turtle'];
+
+  // ---------------- Alianças NPC ----------------
+  const ALLIANCES = [
+    { id: 'ldn', tag: 'LDN', name: 'Legião do Norte', tone: 'Guerreira', color: '#dc2626' },
+    { id: 'cfe', tag: 'CFE', name: 'Corvos de Ferro', tone: 'Astuta', color: '#6b7280' },
+    { id: 'mdd', tag: 'MDD', name: 'Mercadores do Delta', tone: 'Comerciante', color: '#d97706' },
+    { id: 'gdc', tag: 'GDC', name: 'Guardiões do Cedro', tone: 'Defensiva', color: '#059669' },
+  ];
+
+  const FIRST = ['Brenno', 'Hadrian', 'Ulrich', 'Sigrun', 'Tarquin', 'Marga', 'Odovak', 'Livia', 'Cato', 'Freya', 'Dagomar', 'Aelia', 'Rurik', 'Selene', 'Gaius', 'Thora', 'Vortigern', 'Isolde', 'Lucan', 'Bjorn', 'Cassia', 'Ragnar', 'Nerea', 'Ambrosius'];
+  const EPI = {
+    warlord: ['o Saqueador', 'Punho de Ferro', 'o Implacável', 'Mão Sangrenta'],
+    merchant: ['o Mercador', 'Língua de Ouro', 'o Negociante', 'Bolsa Cheia'],
+    turtle: ['o Guardião', 'Escudo Eterno', 'a Sentinela', 'Muralha Viva'],
+    sly: ['a Raposa', 'o Sombrio', 'Olho de Corvo', 'o Astuto'],
+  };
+  const HOME_ALLIANCE = { warlord: 0, sly: 1, merchant: 2, turtle: 3 };
+
+  const poolCache = {};
+  function lords(seed) {
+    const key = String(seed || '').trim().toUpperCase();
+    if (poolCache[key]) return poolCache[key];
+    const rng = rngOf(key + '|LORDS');
+    const names = FIRST.slice();
+    for (let i = names.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [names[i], names[j]] = [names[j], names[i]];
+    }
+    const out = names.map((nm, i) => {
+      const pers = PERS_ORDER[i % 4];
+      const epi = EPI[pers][Math.floor(rng() * EPI[pers].length)];
+      const ai = rng() < 0.25 ? Math.floor(rng() * ALLIANCES.length) : HOME_ALLIANCE[pers];
+      return {
+        id: 'L' + String(i).padStart(2, '0'),
+        name: `${nm} ${epi}`,
+        short: nm,
+        pers,
+        allianceId: ALLIANCES[ai].id,
+        base: Math.round(25 + rng() * 95),
+        rate: +(PERS[pers].rate * (0.8 + rng() * 0.5)).toFixed(2),
+        villages: 1 + Math.floor(rng() * 4),
+      };
+    });
+    poolCache[key] = out;
+    return out;
+  }
+  function lordById(seed, id) {
+    return lords(seed).find((l) => l.id === id) || null;
+  }
+  // Algumas aldeias bárbaras do mapa têm um senhor de verdade (determinístico por coordenada)
+  function tileLord(seed, x, y) {
+    const r = rngOf(`${String(seed).trim().toUpperCase()}|LORDTILE|${x}|${y}`);
+    if (r() >= 0.55) return null;
+    const pool = lords(seed);
+    return pool[Math.floor(r() * pool.length)];
+  }
+  const allianceById = (id) => ALLIANCES.find((a) => a.id === id) || null;
+
+  // ---------------- Tempo e pontos ----------------
+  const DAY = 86400000;
+  function worldDays(state, now) {
+    const start = state && state.peaceEndsAt > 0 ? state.peaceEndsAt - 21 * DAY : now;
+    return clamp((now - start) / DAY, 0, 150);
+  }
+  function lordPoints(lord, days) {
+    return Math.round(lord.base + lord.rate * Math.pow(days, 0.95));
+  }
+  function playerPoints(state) {
+    let lv = 0;
+    for (const v of state.villages || []) {
+      for (const f of v.fields || []) lv += f.level || 0;
+      for (const s of v.slots || []) if (s && s.buildingType) lv += s.level || 0;
+    }
+    const oases = (state.villages || []).reduce((n, v) => n + (v.oases || []).length, 0);
+    const st = state.stats || {};
+    const techLv = Object.values(state.tech || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+    return Math.round(lv + 25 * Math.max(0, (state.villages || []).length - 1) + 3 * (st.battlesWon || 0) + 12 * oases + 6 * techLv + 4 * (st.expWon || 0) + Math.floor((st.trained || 0) / 10));
+  }
+  function ranking(state, now) {
+    const days = worldDays(state, now);
+    const rows = lords(state.worldSeed).map((l) => ({ id: l.id, name: l.name, points: lordPoints(l, days), allianceId: l.allianceId, pers: l.pers, villages: l.villages, you: false }));
+    const mine = state.alliance ? `[${state.alliance.tag}]` : '';
+    rows.push({ id: 'you', name: 'Você', points: playerPoints(state), allianceTag: mine, pers: null, villages: (state.villages || []).length, you: true });
+    rows.sort((a, b) => b.points - a.points || (a.you ? -1 : 1));
+    rows.forEach((r, i) => (r.rank = i + 1));
+    return rows;
+  }
+  function allianceStrength(seed, allianceId, days) {
+    return lords(seed).filter((l) => l.allianceId === allianceId).reduce((s, l) => s + lordPoints(l, days), 0);
+  }
+  function allianceRanking(state, now) {
+    const days = worldDays(state, now);
+    const rows = ALLIANCES.map((a) => ({
+      id: a.id, tag: a.tag, name: a.name, you: false,
+      members: lords(state.worldSeed).filter((l) => l.allianceId === a.id).length,
+      points: allianceStrength(state.worldSeed, a.id, days),
+    }));
+    if (state.alliance) {
+      const memberPts = (state.alliance.members || []).reduce((s, m) => s + Math.round((Number(m.power) || 0) / 6), 0);
+      rows.push({ id: 'mine', tag: state.alliance.tag, name: state.alliance.name, you: true, members: 1 + (state.alliance.members || []).length, points: playerPoints(state) + memberPts });
+    }
+    rows.sort((a, b) => b.points - a.points);
+    rows.forEach((r, i) => (r.rank = i + 1));
+    return rows;
+  }
+
+  // ---------------- Relações e diplomacia ----------------
+  function relation(state, lord) {
+    const base = PERS[lord.pers].baseRel;
+    const d = Number(state.relations && state.relations[lord.id]) || 0;
+    return clamp(Math.round(base + d), -100, 100);
+  }
+  function relLabel(v) {
+    if (v >= 60) return { t: 'Aliado', c: 'text-emerald-700' };
+    if (v >= 25) return { t: 'Amistoso', c: 'text-emerald-600' };
+    if (v > -15) return { t: 'Neutro', c: 'text-stone-600' };
+    if (v > -45) return { t: 'Desconfiado', c: 'text-amber-700' };
+    return { t: 'Hostil', c: 'text-red-700' };
+  }
+  const stanceOf = (state, allianceId) => (state.diplomacy && state.diplomacy[allianceId] && state.diplomacy[allianceId].status) || 'neutral';
+  const pactCost = (state) => {
+    const n = Object.values(state.diplomacy || {}).filter((d) => d && d.status === 'pact').length;
+    return 400 * (1 + n);
+  };
+  const PEACE_COST = 300;
+  const WAR_RAID_MULT = 1.2;
+  const WAR_LOOT_MULT = 1.25;
+  // Pontos de relação ganhos ao presentear (soma dos recursos)
+  function giftGain(total, pers) {
+    const g = Math.floor(total / 100) * (pers === 'merchant' ? 1.5 : 1);
+    return clamp(Math.round(g), 0, 25);
+  }
+  // Pode atacar este alvo? (pacto bloqueia)
+  function attackBlocked(state, lord) {
+    if (!lord) return null;
+    if (stanceOf(state, lord.allianceId) === 'pact') return `Pacto de não agressão com [${allianceById(lord.allianceId).tag}].`;
+    return null;
+  }
+  // Ajuda militar dos pactos quando você é atacado
+  function allyAid(state, now, defPow) {
+    const days = worldDays(state, now);
+    let aid = 0;
+    const names = [];
+    for (const a of ALLIANCES) {
+      if (stanceOf(state, a.id) !== 'pact') continue;
+      aid += allianceStrength(state.worldSeed, a.id, days) * 0.12;
+      names.push(a.tag);
+    }
+    return { power: Math.round(Math.min(aid, defPow * 0.6 + 60)), names };
+  }
+  function tribute(state, allianceId, now) {
+    const s = allianceStrength(state.worldSeed, allianceId, worldDays(state, now));
+    const each = clamp(Math.round(50 + s * 0.04), 50, 400);
+    return { wood: each, clay: each, iron: each, crop: each };
+  }
+
+  // Escolhe quem ataca você: senhores vizinhos hostis (ou bárbaros genéricos se não houver)
+  function pickRaider(state, vx, vy, now, rnd, tileAt, radius) {
+    const R = radius || 14;
+    const cands = [];
+    for (let dy = -R; dy <= R; dy++) {
+      for (let dx = -R; dx <= R; dx++) {
+        const x = vx + dx, y = vy + dy;
+        const d = Math.hypot(dx, dy);
+        if (d < 1 || d > R) continue;
+        const t = tileAt(x, y);
+        if (!t || t.type !== 'barbarian' || !t.lord) continue;
+        const L = t.lord;
+        const st = stanceOf(state, L.allianceId);
+        if (st === 'pact') continue;
+        const rel = relation(state, L);
+        if (rel >= 25) continue;
+        let w = PERS[L.pers].raidW;
+        if (rel <= -45) w += 0.8;
+        if (st === 'war') w += 1.2;
+        if (w <= 0) continue;
+        cands.push({ lord: L, x, y, w: w / (1 + d / 6), war: st === 'war' });
+      }
+    }
+    if (!cands.length) return null;
+    const tot = cands.reduce((s, c) => s + c.w, 0);
+    let r = rnd() * tot;
+    for (const c of cands) {
+      r -= c.w;
+      if (r <= 0) return c;
+    }
+    return cands[cands.length - 1];
+  }
+
+  // ---------------- Espionagem ----------------
+  function counterIntel(tile) {
+    if (!tile) return 3;
+    if (tile.type === 'oasis' && tile.oasis) return 1 + tile.oasis.wildlifeLevel * 0.5;
+    const lvl = tile.barbarian ? tile.barbarian.level : 3;
+    const base = 2 + lvl * 0.7;
+    return base * (tile.lord ? PERS[tile.lord.pers].spyDef : 1);
+  }
+  // n espiões contra uma defesa de espionagem; espMult vem da pesquisa
+  function spy(n, counter, espMult, rnd) {
+    const att = Math.max(0.1, n * (espMult || 1));
+    const p = att / (att + counter);
+    const ok = rnd() < Math.min(0.97, 0.15 + 0.85 * p);
+    const dieP = ok ? (1 - p) * 0.6 : 0.55 + 0.4 * (1 - p);
+    let lost = 0;
+    for (let i = 0; i < n; i++) if (rnd() < dieP) lost++;
+    if (!ok && lost === 0) lost = 1;
+    return { ok, lost: Math.min(n, lost), p, accuracy: clamp(p, 0.2, 0.98) };
+  }
+  // Defesa reportada com ruído conforme a precisão
+  function noisy(value, accuracy, sly, rnd) {
+    const amp = (1 - accuracy) * 0.4 * (sly ? 1.5 : 1);
+    return Math.max(0, Math.round(value * (1 + (rnd() * 2 - 1) * amp)));
+  }
+  const INTEL_FRESH_MS = 2 * 3600000;
+  const intelFresh = (it, now) => !!it && now - it.at < INTEL_FRESH_MS;
+
+  // ---------------- Oásis ----------------
+  const ANIMALS = [
+    { upto: 2, text: 'Ratos do deserto e corvos' },
+    { upto: 4, text: 'Cobras e hienas' },
+    { upto: 7, text: 'Lobos e javalis' },
+    { upto: 10, text: 'Leões e tigres' },
+    { upto: 99, text: 'Elefantes e crocodilos' },
+  ];
+  const animalsOf = (lvl) => (ANIMALS.find((a) => lvl <= a.upto) || ANIMALS[ANIMALS.length - 1]).text;
+  // Vagas de oásis por aldeia conforme a Residência
+  const oasisSlots = (resLvl) => 1 + (resLvl >= 3 ? 1 : 0) + (resLvl >= 6 ? 1 : 0) + (resLvl >= 10 ? 1 : 0);
+  const oasisBonuses = (o) => {
+    const b = { wood: 0, clay: 0, iron: 0, crop: 0 };
+    if (!o) return b;
+    b[o.resource] += o.percent;
+    if (o.res2) b[o.res2] += o.percent2;
+    return b;
+  };
+
+  TI.world = {
+    PERS, PERS_ORDER, ALLIANCES, hashSeed, rngOf,
+    lords, lordById, tileLord, allianceById,
+    worldDays, lordPoints, playerPoints, ranking, allianceRanking, allianceStrength,
+    relation, relLabel, stanceOf, pactCost, PEACE_COST, WAR_RAID_MULT, WAR_LOOT_MULT, giftGain, attackBlocked, allyAid, tribute,
+    pickRaider, counterIntel, spy, noisy, intelFresh, INTEL_FRESH_MS,
+    animalsOf, oasisSlots, oasisBonuses,
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+  </script>
+  <script>
+/* Travian Idle — aventuras e expedições (funções puras, testáveis em Node) */
+(function (root) {
+  const TI = (root.TI = root.TI || {});
+  const SLOT_MS = 3 * 3600000; // a lista de aventuras muda a cada 3 h
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+
+  const TYPES = {
+    ruins: { name: 'Ruínas Antigas', icon: 'nav_center', focus: { wood: 0.25, clay: 0.25, iron: 0.25, crop: 0.25 }, scroll: 0.25, risk: 1.0, mult: 1.0, blurb: 'Escombros de um templo cheios de tesouros espalhados.' },
+    caravan: { name: 'Caravana Perdida', icon: 'nav_market', focus: { wood: 0.15, clay: 0.15, iron: 0.2, crop: 0.5 }, scroll: 0.1, risk: 0.7, mult: 1.0, blurb: 'Carroças abandonadas na estrada, com muita comida.' },
+    bandits: { name: 'Covil de Bandidos', icon: 'catapult', focus: { wood: 0.1, clay: 0.1, iron: 0.6, crop: 0.2 }, scroll: 0.1, risk: 1.4, mult: 1.25, blurb: 'Perigoso, mas o butim em ferro compensa.' },
+    shrine: { name: 'Santuário Esquecido', icon: 'nav_alliance', focus: { wood: 0.25, clay: 0.25, iron: 0.25, crop: 0.25 }, scroll: 0.7, risk: 0.8, mult: 0.5, blurb: 'Pouco ouro, mas costuma guardar pergaminhos antigos.' },
+    hunt: { name: 'Grande Caçada', icon: 'crop', focus: { wood: 0.3, clay: 0.1, iron: 0.05, crop: 0.55 }, scroll: 0.05, risk: 0.9, mult: 1.0, blurb: 'Peles, madeira e carne em abundância.' },
+  };
+  const TYPE_ORDER = Object.keys(TYPES);
+  const TIERS = [
+    { req: 90, reward: 600, tag: 'Fácil' },
+    { req: 260, reward: 1500, tag: 'Moderada' },
+    { req: 620, reward: 3200, tag: 'Difícil' },
+    { req: 1300, reward: 6000, tag: 'Perigosa' },
+    { req: 2500, reward: 10000, tag: 'Lendária' },
+  ];
+  const TIER_W = [34, 30, 20, 11, 5];
+
+  function hash(str) {
+    let h = 1779033703 ^ str.length;
+    for (let i = 0; i < str.length; i++) {
+      h = Math.imul(h ^ str.charCodeAt(i), 3432918353);
+      h = (h << 13) | (h >>> 19);
+    }
+    h = Math.imul(h ^ (h >>> 16), 2246822507);
+    h = Math.imul(h ^ (h >>> 13), 3266489909);
+    return (h ^ (h >>> 16)) >>> 0;
+  }
+  function rngOf(str) {
+    let a = hash(str);
+    return function () {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  const slotOf = (ms) => Math.floor(ms / SLOT_MS);
+
+  function options(seed, slot) {
+    const rng = rngOf(`${String(seed).trim().toUpperCase()}|ADV|${slot}`);
+    const out = [];
+    const used = new Set();
+    for (let i = 0; i < 3; i++) {
+      let r = rng() * 100;
+      let tier = 1;
+      for (let k = 0; k < TIER_W.length; k++) {
+        r -= TIER_W[k];
+        if (r <= 0) { tier = k + 1; break; }
+      }
+      let type = TYPE_ORDER[Math.floor(rng() * TYPE_ORDER.length)];
+      for (let g = 0; g < 4 && used.has(type); g++) type = TYPE_ORDER[Math.floor(rng() * TYPE_ORDER.length)];
+      used.add(type);
+      const T = TIERS[tier - 1];
+      out.push({
+        id: `${slot}_${i}`,
+        slot,
+        idx: i,
+        type,
+        tier,
+        durationMin: Math.round(15 + tier * 20 + rng() * 10),
+        req: Math.round(T.req * (0.9 + rng() * 0.2)),
+        total: Math.round(T.reward * TYPES[type].mult),
+      });
+    }
+    return out;
+  }
+
+  // Força de um grupo: média de ataque e defesa, com as pesquisas aplicadas
+  function power(troops, cfg, atkMult, defMult) {
+    let p = 0;
+    for (const u in troops) {
+      const c = cfg[u];
+      if (!c || u === 'settler') continue;
+      p += (Number(troops[u]) || 0) * (c.atk * (atkMult || 1) + c.def * (defMult || 1)) / 2;
+    }
+    return Math.round(p);
+  }
+
+  const successChance = (ratio) => clamp((ratio - 0.4) / 1.0, 0.08, 0.97);
+  const maxActive = (barLvl) => 1 + (barLvl >= 4 ? 1 : 0) + (barLvl >= 8 ? 1 : 0);
+  const minPower = (opt) => Math.ceil(opt.req * 0.5);
+
+  // mult: { adv, loss } da pesquisa; speedMult acelera a duração
+  function durationMs(opt, speedMult) {
+    return Math.max(60000, Math.round((opt.durationMin * 60000) / Math.max(0.5, speedMult || 1)));
+  }
+
+  function resolve(opt, pow, mult, rnd) {
+    const ratio = pow / Math.max(1, opt.req);
+    const T = TYPES[opt.type];
+    const success = rnd() < successChance(ratio);
+    let lossRate = success ? clamp((0.035 * opt.tier * T.risk) / Math.max(0.6, ratio), 0, 0.4) : 0.3 + 0.2 * rnd();
+    lossRate = clamp(lossRate * ((mult && mult.loss) || 1), 0, 0.9);
+    const factor = (success ? 1 : 0.15) * (0.85 + rnd() * 0.3) * ((mult && mult.adv) || 1);
+    const rewards = {};
+    for (const r of ['wood', 'clay', 'iron', 'crop']) rewards[r] = Math.round(opt.total * T.focus[r] * factor);
+    let scrolls = 0;
+    if (success && rnd() < T.scroll) scrolls = 1 + (opt.tier >= 4 && rnd() < 0.4 ? 1 : 0);
+    return { success, ratio, lossRate, rewards, scrolls };
+  }
+
+  TI.adv = { SLOT_MS, TYPES, TIERS, slotOf, options, power, successChance, maxActive, minPower, durationMs, resolve };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+  </script>
+  <script>
+/* Travian Idle — telas e ações da v1.9: pesquisa, expedições, reforços, espionagem,
+   diplomacia, ranking, oásis e renomear aldeia. Recebe o "contexto" do jogo via TI.xui.init(ctx). */
+(function (root) {
+  const TI = (root.TI = root.TI || {});
+  let X = null;
+  const UNITS = ['legionnaire', 'spearman', 'praetorian', 'equites', 'scout', 'catapult'];
+  const RES = ['wood', 'clay', 'iron', 'crop'];
+  const GIFT_EACH = 250;
+
+  const S = () => X.state();
+  const fmt = (n) => X.fmtNum(n);
+  const esc = (t) => X.esc(t);
+  const maxLvl = (type) => {
+    let m = 0;
+    for (const v of S().villages) for (const sl of v.slots) if (sl.buildingType === type) m = Math.max(m, sl.level || 0);
+    return m;
+  };
+  const costChips = (c, res) =>
+    RES.map((r) => `<span class="px-1.5 py-0.5 rounded ${res && res[r] < c[r] ? 'bg-red-100 text-red-800' : 'bg-stone-100 text-stone-700'} font-mono text-[10px] font-bold">${fmt(c[r])} ${X.RES_NAMES[r].slice(0, 3)}</span>`).join(' ');
+  const card = (inner, cls) => `<div class="p-3 rounded-xl bg-white border border-stone-200 ${cls || ''}">${inner}</div>`;
+  const btn = (id, label, ok, extra, cls) =>
+    `<button ${id} ${ok ? '' : 'disabled'} class="px-3 py-1.5 rounded-lg text-xs font-bold ${ok ? (cls || 'bg-amber-600 hover:bg-amber-500 text-white cursor-pointer') : 'bg-stone-200 text-stone-400 cursor-not-allowed'}" ${extra || ''}>${label}</button>`;
+  const spend = (res, c) => Object.assign(res, X.subRes(res, c));
+  const sumTroops = (t) => UNITS.reduce((n, u) => n + (t[u] || 0), 0);
+
+  // ------------------------------------------------------------------ barras de sub-aba
+  function milBar() {
+    const s = S();
+    const ui = X.ui;
+    const garr = s.villages.reduce((n, v) => n + (v.garrison || []).length, 0);
+    const tabs = [
+      ['troops', 'Tropas', ''],
+      ['research', 'Pesquisa', s.research ? '1' : ''],
+      ['adv', 'Expedições', (s.expeditions || []).length ? String((s.expeditions || []).length) : ''],
+      ['reinf', 'Reforços', garr ? String(garr) : ''],
+    ];
+    return `<div class="flex flex-wrap gap-1.5 mb-3">${tabs
+      .map(([id, label, badge]) => `<button data-miltab="${id}" class="px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${(ui.milTab || 'troops') === id ? 'bg-amber-600 text-white' : 'bg-stone-200 text-stone-700 hover:bg-stone-300'}">${label}${badge ? ` <span class="ml-1 px-1 rounded-full bg-stone-900/80 text-amber-300 text-[9px]">${badge}</span>` : ''}</button>`)
+      .join('')}</div>`;
+  }
+  function allyBar() {
+    const ui = X.ui;
+    const pacts = Object.values(S().diplomacy || {}).filter((d) => d.status === 'pact').length;
+    const tabs = [['alliance', 'Aliança', ''], ['diplomacy', 'Diplomacia', pacts ? String(pacts) : '']];
+    return `<div class="flex flex-wrap gap-1.5 mb-3">${tabs
+      .map(([id, label, badge]) => `<button data-allytab="${id}" class="px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${(ui.allyTab || 'alliance') === id ? 'bg-sky-700 text-white' : 'bg-stone-200 text-stone-700 hover:bg-stone-300'}">${label}${badge ? ` <span class="ml-1 px-1 rounded-full bg-stone-900/80 text-amber-300 text-[9px]">${badge}</span>` : ''}</button>`)
+      .join('')}</div>`;
+  }
+
+  // ------------------------------------------------------------------ Pesquisa
+  function researchHtml(v, now) {
+    const s = S();
+    const R = TI.research;
+    const acad = maxLvl('academy');
+    if (!acad) {
+      return card(`<div class="space-y-2 text-sm"><div class="font-bold text-stone-800">Construa a Academia para pesquisar</div>
+        <p class="text-xs text-stone-600">A Academia libera sete pesquisas: Armamento, Armadura, Logística, Pilhagem, Espionagem, Medicina e Cartografia. Requisitos: Edifício Principal Nv.4 e Quartel Nv.2. Construa na aba Aldeia.</p></div>`);
+    }
+    const act = s.research;
+    let actHtml = '<p class="text-xs text-stone-500">Nenhuma pesquisa em andamento.</p>';
+    if (act) {
+      const T = R.TECHS[act.id];
+      const left = Math.max(0, Math.ceil((act.endsAt - now) / 1000));
+      const pct = Math.min(100, Math.round(((now - act.startedAt) / Math.max(1, act.endsAt - act.startedAt)) * 100));
+      actHtml = `<div class="space-y-1.5"><div class="flex justify-between text-xs"><strong>${T.name} → Nv.${act.level}</strong><span class="font-mono font-bold">${X.fmtTime(left)}</span></div>
+        <div class="w-full h-2 bg-stone-200 rounded-full overflow-hidden"><div class="h-full bg-violet-500" style="width:${pct}%"></div></div>
+        <div class="flex items-center justify-between gap-2"><span class="text-[11px] text-stone-500">Cada pergaminho reduz 2 h do tempo restante.</span>${btn('id="btnUseScroll"', `Usar pergaminho (${s.scrolls || 0})`, (s.scrolls || 0) > 0, '', 'bg-violet-600 hover:bg-violet-500 text-white cursor-pointer')}</div></div>`;
+    }
+    const rows = R.ORDER.map((id) => {
+      const T = R.TECHS[id];
+      const cur = R.level(s.tech, id);
+      const maxed = cur >= T.max;
+      const cost = maxed ? null : R.cost(id, cur);
+      const sec = maxed ? 0 : R.seconds(id, cur, acad);
+      const block = R.blocker(id, s.tech, acad, s.research, v.resources);
+      const bar = Array.from({ length: T.max }, (_, i) => `<span class="inline-block w-2 h-2 rounded-sm ${i < cur ? 'bg-violet-500' : 'bg-stone-200'}"></span>`).join('');
+      return card(`<div class="flex items-start gap-2.5">
+          <div class="w-9 h-9 shrink-0 rounded-lg bg-violet-100 border border-violet-300 text-violet-900 flex items-center justify-center">${X.svgIcon(T.icon, 'w-5 h-5')}</div>
+          <div class="min-w-0 flex-1 space-y-1">
+            <div class="flex items-center justify-between gap-2"><span class="font-bold text-sm text-stone-800">${T.name} <span class="text-stone-500 font-semibold">Nv.${cur}/${T.max}</span></span><span class="text-[11px] font-bold text-violet-800">+${cur * T.per}${T.unit}</span></div>
+            <div class="text-[11px] text-stone-600">${T.desc} Cada nível: +${T.per}${T.unit}.</div>
+            <div class="flex gap-0.5">${bar}</div>
+            ${maxed ? '<div class="text-[11px] font-bold text-emerald-700">Nível máximo</div>' : `<div class="flex flex-wrap items-center gap-1">${costChips(cost, v.resources)}<span class="text-[10px] text-stone-500 font-mono">${X.fmtTime(sec)}</span></div>
+              <div class="flex items-center justify-between gap-2">${btn(`data-research="${id}"`, `Pesquisar Nv.${cur + 1}`, !block, '', 'bg-violet-600 hover:bg-violet-500 text-white cursor-pointer')}<span class="text-[10px] text-stone-500">${block ? esc(block) : ''}</span></div>`}
+          </div></div>`);
+    }).join('');
+    return `<div class="space-y-3">
+      ${card(`<div class="flex items-center justify-between gap-2"><h3 class="font-bold text-sm text-stone-800">Academia Nv.${acad}</h3><span class="px-2 py-0.5 rounded-full bg-violet-100 text-violet-900 text-[11px] font-bold">${s.scrolls || 0} pergaminho(s)</span></div>
+        <p class="text-[11px] text-stone-500 mb-2">As pesquisas valem para todas as aldeias. O nível não pode passar do nível da Academia. Os custos saem da aldeia ativa (${esc(v.name)}).</p>${actHtml}`, 'bg-violet-50/50')}
+      ${rows}</div>`;
+  }
+
+  // ------------------------------------------------------------------ seletor de tropas (compartilhado)
+  function selRows(v, sel, kind) {
+    return UNITS.filter((u) => (v.troops[u] || 0) > 0)
+      .map((u) => {
+        const c = X.UNIT_CONFIG[u];
+        const have = v.troops[u] || 0;
+        return `<div class="flex items-center gap-2 p-1.5 rounded-lg bg-white border border-stone-200">
+          <div class="w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${c.badgeBg}">${X.svgIcon(c.iconName, 'w-4 h-4')}</div>
+          <div class="min-w-0 flex-1 leading-tight text-[12px] font-bold truncate">${c.name} <span class="text-stone-500 font-semibold">(${fmt(have)})</span></div>
+          <button data-xzero="${kind}:${u}" class="px-1.5 py-1 rounded bg-stone-200 hover:bg-stone-300 text-[10px] font-bold cursor-pointer">0</button>
+          <input data-xunit="${kind}:${u}" type="number" inputmode="numeric" min="0" max="${have}" value="${sel[u] || 0}" class="w-16 px-1.5 py-1 rounded border border-stone-300 font-mono text-xs text-right bg-white" aria-label="Quantidade de ${c.name}" />
+          <button data-xmax="${kind}:${u}" class="px-1.5 py-1 rounded bg-amber-200 hover:bg-amber-300 text-[10px] font-bold cursor-pointer">Todas</button></div>`;
+      })
+      .join('');
+  }
+  const selOf = (kind) => (kind === 'adv' ? (X.ui.advSel = X.ui.advSel || {}) : (X.ui.reinfSel = X.ui.reinfSel || {}));
+
+  // ------------------------------------------------------------------ Expedições
+  function advHtml(v, now) {
+    const s = S();
+    const A = TI.adv;
+    const cap = X.getCapacities(v);
+    const slot = A.slotOf(now);
+    const taken = s.advTaken[slot] || [];
+    const opts = A.options(s.worldSeed, slot).filter((o) => !taken.includes(o.idx));
+    const sel = TI.combat.clampSelection(selOf('adv'), v.troops);
+    const pow = A.power(sel, X.UNIT_CONFIG, X.curTech().atk, X.curTech().def);
+    const active = (s.expeditions || []).length;
+    const maxA = A.maxActive(cap.barracksLvl);
+    const nextSec = Math.max(0, Math.ceil(((slot + 1) * A.SLOT_MS - now) / 1000));
+    const running = (s.expeditions || [])
+      .map((e) => {
+        const T = A.TYPES[e.opt.type];
+        const ov = s.villages.find((x) => x.id === e.villageId);
+        return `<div class="flex justify-between gap-2 text-xs"><span class="truncate">${T.name} (${A.TIERS[e.opt.tier - 1].tag}) • ${esc(ov ? ov.name : '?')} • ${sumTroops(e.troops)} tropas</span><span class="font-mono font-bold shrink-0">${X.fmtTime(Math.max(0, Math.ceil((e.endsAt - now) / 1000)))}</span></div>`;
+      })
+      .join('');
+    const optCards = opts.length
+      ? opts
+          .map((o) => {
+            const T = A.TYPES[o.type];
+            const ch = Math.round(A.successChance(pow / o.req) * 100);
+            const focus = RES.filter((r) => T.focus[r] >= 0.3).map((r) => X.RES_NAMES[r]).join(' e ') || 'todos os recursos';
+            return card(`<div class="flex items-start gap-2.5">
+              <div class="w-9 h-9 shrink-0 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 flex items-center justify-center">${X.svgIcon(T.icon, 'w-5 h-5')}</div>
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex items-center justify-between gap-2"><span class="font-bold text-sm text-stone-800">${T.name}</span><span class="px-1.5 py-0.5 rounded bg-stone-100 text-[10px] font-bold">${A.TIERS[o.tier - 1].tag}</span></div>
+                <div class="text-[11px] text-stone-600">${T.blurb}</div>
+                <div class="grid grid-cols-2 gap-x-3 text-[11px] text-stone-700"><span>Duração: <strong>${X.fmtTime(Math.round(A.durationMs(o, X.curTech().speed) / 1000))}</strong></span><span>Exige força: <strong>${fmt(o.req)}</strong> (mín. ${fmt(A.minPower(o))})</span>
+                  <span>Butim: <strong>~${fmt(o.total)}</strong> (${focus})</span><span>Pergaminho: <strong>${Math.round(T.scroll * 100)}%</strong></span></div>
+                <div class="flex items-center justify-between gap-2"><span class="text-[11px]">Chance de sucesso: <strong data-chance="${o.id}" class="${ch >= 60 ? 'text-emerald-700' : ch >= 30 ? 'text-amber-700' : 'text-red-700'}">${ch}%</strong></span>
+                  ${btn(`data-sendadv="${o.idx}"`, 'Enviar', pow >= A.minPower(o) && active < maxA, `data-need="${A.minPower(o)}"`, 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer')}</div>
+              </div></div>`);
+          })
+          .join('')
+      : card('<p class="text-xs text-stone-500">Você já enviou todas as aventuras desta rodada. Novas aparecem em breve.</p>');
+    return `<div class="space-y-3">
+      ${card(`<div class="flex items-center justify-between gap-2"><h3 class="font-bold text-sm text-stone-800">Expedições (${active}/${maxA})</h3><span class="text-[11px] text-stone-500">Novas aventuras em <strong class="font-mono">${X.fmtTime(nextSec)}</strong></span></div>
+        <p class="text-[11px] text-stone-500 mb-1.5">Mande tropas de ${esc(v.name)} em aventuras. Elas ficam fora durante todo o tempo (ida e volta) e as baixas dependem da força enviada. Mais vagas simultâneas: Quartel Nv.4 e Nv.8.</p>
+        ${running || '<p class="text-xs text-stone-500">Nenhuma expedição em andamento.</p>'}`, 'bg-amber-50/50')}
+      ${card(`<div class="flex items-center justify-between gap-2 mb-1.5"><h3 class="font-bold text-sm text-stone-800">Tropas da expedição</h3>
+        <div class="flex gap-1 text-[11px]"><button data-xall="adv" class="px-2 py-1 rounded bg-amber-200 hover:bg-amber-300 font-bold cursor-pointer">Todas</button><button data-xnone="adv" class="px-2 py-1 rounded bg-stone-200 hover:bg-stone-300 font-bold cursor-pointer">Nenhuma</button></div></div>
+        <div class="space-y-1.5">${selRows(v, sel, 'adv') || '<p class="text-xs text-stone-500">Sem tropas em casa. Treine no Quartel.</p>'}</div>
+        <div class="mt-2 text-[11px]">Força enviada: <strong id="advPow" class="font-mono">${fmt(pow)}</strong> <span class="text-stone-500">(média de ataque e defesa, com pesquisas)</span></div>`)}
+      ${optCards}</div>`;
+  }
+
+  function refreshAdv() {
+    const v = X.getActiveVillage();
+    const sel = TI.combat.clampSelection(selOf('adv'), v.troops);
+    const pow = TI.adv.power(sel, X.UNIT_CONFIG, X.curTech().atk, X.curTech().def);
+    const el = document.getElementById('advPow');
+    if (el) el.textContent = fmt(pow);
+    const slot = TI.adv.slotOf(Date.now());
+    const opts = TI.adv.options(S().worldSeed, slot);
+    const active = (S().expeditions || []).length;
+    const maxA = TI.adv.maxActive(X.getCapacities(v).barracksLvl);
+    for (const o of opts) {
+      const c = document.querySelector(`[data-chance="${o.id}"]`);
+      if (c) {
+        const ch = Math.round(TI.adv.successChance(pow / o.req) * 100);
+        c.textContent = ch + '%';
+        c.className = ch >= 60 ? 'text-emerald-700' : ch >= 30 ? 'text-amber-700' : 'text-red-700';
+      }
+      const b = document.querySelector(`[data-sendadv="${o.idx}"]`);
+      if (b) b.disabled = !(pow >= TI.adv.minPower(o) && active < maxA);
+    }
+  }
+
+  // ------------------------------------------------------------------ Reforços
+  function reinfHtml(v, now) {
+    const s = S();
+    const ui = X.ui;
+    const others = s.villages.filter((x) => x.id !== v.id);
+    const sel = TI.combat.clampSelection(selOf('reinf'), v.troops);
+    if (!ui.reinfDest || !others.some((o) => o.id === ui.reinfDest)) ui.reinfDest = others[0] ? others[0].id : '';
+    const dest = others.find((o) => o.id === ui.reinfDest);
+    const n = sumTroops(sel);
+    const spd = TI.combat.slowestSpeed(sel, X.UNIT_CONFIG) * X.curTech().speed;
+    const sec = dest && spd > 0 ? Math.max(4, Math.round((Math.max(1, Math.hypot(dest.x - v.x, dest.y - v.y)) / spd) * 3600)) : 0;
+    const form = others.length
+      ? card(`<h3 class="font-bold text-sm text-stone-800 mb-1">Enviar reforços de ${esc(v.name)}</h3>
+          <p class="text-[11px] text-stone-500 mb-2">As tropas ficam estacionadas na aldeia de destino e somam à defesa dela (e sofrem baixas nos ataques). Você pode chamá-las de volta quando quiser.</p>
+          <div class="flex items-center gap-2 mb-2 text-xs"><span class="font-bold">Destino:</span>
+            <select id="reinfDest" class="flex-1 px-2 py-1.5 rounded-lg border border-stone-300 bg-white text-xs">${others.map((o) => `<option value="${o.id}" ${o.id === ui.reinfDest ? 'selected' : ''}>${esc(o.name)} (${o.x}|${o.y})</option>`).join('')}</select></div>
+          <div class="space-y-1.5">${selRows(v, sel, 'reinf') || '<p class="text-xs text-stone-500">Sem tropas em casa.</p>'}</div>
+          <div class="mt-2 flex items-center justify-between gap-2 text-[11px]"><span>Tropas: <strong id="reinfCount">${fmt(n)}</strong> • Viagem: <strong id="reinfTime">${n > 0 ? X.fmtTime(sec) : '—'}</strong></span>
+            ${btn('id="btnSendReinf"', 'Enviar reforços', n > 0, '', 'bg-sky-700 hover:bg-sky-600 text-white cursor-pointer')}</div>`)
+      : card('<p class="text-xs text-stone-600">Você precisa de ao menos duas aldeias para mandar reforços. Funde uma colônia com Colonizadores.</p>');
+    const gl = s.villages
+      .filter((x) => (x.garrison || []).length > 0)
+      .map(
+        (x) => `<div class="space-y-1"><div class="font-bold text-xs text-stone-800">Defendendo ${esc(x.name)} (${x.x}|${x.y})</div>${x.garrison
+          .map(
+            (g) => `<div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-stone-50 border border-stone-200 text-[11px]"><span class="min-w-0">De <strong>${esc(g.fromName)}</strong>: ${UNITS.filter((u) => g.troops[u] > 0).map((u) => `${g.troops[u]} ${X.UNIT_CONFIG[u].name}`).join(', ')}</span>
+              <button data-recall="${x.id}|${g.id}" class="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-white font-bold cursor-pointer shrink-0">Chamar de volta</button></div>`
+          )
+          .join('')}</div>`
+      )
+      .join('');
+    return `<div class="space-y-3">${form}${card(`<h3 class="font-bold text-sm text-stone-800 mb-1.5">Tropas estacionadas</h3>${gl || '<p class="text-xs text-stone-500">Nenhum reforço estacionado.</p>'}`)}</div>`;
+  }
+
+  // ------------------------------------------------------------------ Diplomacia
+  function diploHtml(v, now) {
+    const s = S();
+    const W = TI.world;
+    const days = W.worldDays(s, now);
+    const hasAl = !!s.alliance;
+    const pc = W.pactCost(s);
+    const pactCostObj = { wood: pc, clay: pc, iron: pc, crop: pc };
+    const peaceObj = { wood: W.PEACE_COST, clay: W.PEACE_COST, iron: W.PEACE_COST, crop: W.PEACE_COST };
+    const cards = W.ALLIANCES.map((a) => {
+      const st = W.stanceOf(s, a.id);
+      const members = W.lords(s.worldSeed).filter((l) => l.allianceId === a.id);
+      const strength = W.allianceStrength(s.worldSeed, a.id, days);
+      const stTxt = st === 'pact' ? ['Pacto de não agressão', 'bg-emerald-100 text-emerald-800'] : st === 'war' ? ['Em guerra', 'bg-red-100 text-red-800'] : ['Neutra', 'bg-stone-100 text-stone-700'];
+      const nxt = s.diplomacy[a.id] && s.diplomacy[a.id].nextTributeAt;
+      let actions = '';
+      if (st === 'neutral') {
+        actions = `${btn(`data-pact="${a.id}"`, `Assinar pacto (${fmt(pc)} de cada)`, hasAl && X.canAfford(v.resources, pactCostObj), '', 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer')} ${btn(`data-war="${a.id}"`, 'Declarar guerra', true, '', 'bg-red-700 hover:bg-red-600 text-white cursor-pointer')}`;
+      } else if (st === 'pact') {
+        actions = btn(`data-breakpact="${a.id}"`, 'Romper pacto', true, '', 'bg-stone-700 hover:bg-stone-600 text-white cursor-pointer');
+      } else {
+        actions = btn(`data-peace="${a.id}"`, `Pedir paz (${fmt(W.PEACE_COST)} de cada)`, X.canAfford(v.resources, peaceObj), '', 'bg-sky-700 hover:bg-sky-600 text-white cursor-pointer');
+      }
+      const effect =
+        st === 'pact'
+          ? `Seus membros não atacam você nem podem ser atacados por você. Ajuda na defesa: até +${fmt(Math.round(strength * 0.12))} de força. Tributo a cada 8 h${nxt ? ` (próximo em ${X.fmtTime(Math.max(0, Math.ceil((nxt - now) / 1000)))})` : ''}.`
+          : st === 'war'
+          ? `Os membros atacam você com +20% de força, mas saquear aldeias deles rende +25%.`
+          : `Sem acordos. Presentes melhoram a relação com cada senhor individualmente.`;
+      const rows = members
+        .map((l) => {
+          const rel = W.relation(s, l);
+          const lb = W.relLabel(rel);
+          const P = W.PERS[l.pers];
+          const gift = { wood: GIFT_EACH, clay: GIFT_EACH, iron: GIFT_EACH, crop: GIFT_EACH };
+          const gain = W.giftGain(GIFT_EACH * 4, l.pers);
+          return `<div class="flex items-center justify-between gap-2 p-1.5 rounded-lg bg-stone-50 border border-stone-200 text-[11px]">
+            <div class="min-w-0"><div class="font-bold text-stone-800 truncate">${esc(l.name)}</div><div class="text-stone-500">${P.label} • ${fmt(W.lordPoints(l, days))} pts • <span class="font-bold ${lb.c}">${lb.t} (${rel})</span></div></div>
+            ${btn(`data-gift="${l.id}"`, `Presente +${gain}`, X.canAfford(v.resources, gift) && rel < 100, '', 'bg-amber-500 hover:bg-amber-400 text-stone-900 cursor-pointer')}</div>`;
+        })
+        .join('');
+      return card(`<div class="flex items-start justify-between gap-2"><div><div class="font-bold text-sm text-stone-800"><span style="color:${a.color}">[${a.tag}]</span> ${a.name}</div><div class="text-[11px] text-stone-500">Aliança ${a.tone} • ${members.length} senhores • ${fmt(strength)} pontos</div></div><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${stTxt[1]}">${stTxt[0]}</span></div>
+        <p class="text-[11px] text-stone-600 my-1.5">${effect}</p><div class="flex flex-wrap gap-1.5 mb-2">${actions}</div>
+        <details class="text-xs" data-dopen="${a.id}" ${(X.ui.diploOpen || {})[a.id] ? 'open' : ''}><summary class="cursor-pointer font-bold text-stone-700">Senhores desta aliança (${members.length}) — presentes custam ${GIFT_EACH} de cada recurso</summary><div class="mt-1.5 space-y-1">${rows}</div></details>`);
+    }).join('');
+    return `<div class="space-y-3">${card(`<h3 class="font-bold text-sm text-stone-800">Diplomacia do mundo</h3><p class="text-[11px] text-stone-600">${hasAl ? 'Sua aliança pode firmar pactos e declarar guerras.' : '<strong>Funde sua própria aliança (aba Aliança) para firmar pactos.</strong> Guerras e presentes não exigem aliança.'} Atacar um senhor piora a relação com ele; senhores hostis ou em guerra com você passam a atacar suas aldeias. Presentes e pactos trazem paz.</p>`, 'bg-sky-50/50')}${cards}</div>`;
+  }
+
+  // ------------------------------------------------------------------ Ranking
+  function rankingHtml(now) {
+    const s = S();
+    const W = TI.world;
+    const rows = W.ranking(s, now);
+    const me = rows.find((r) => r.you);
+    const above = rows[me.rank - 2];
+    const top = rows.slice(0, 12);
+    if (me.rank > 12) top.push(me);
+    const pers = (id) => (id ? W.PERS[id].label : 'Jogador');
+    const body = top
+      .map(
+        (r) => `<tr class="${r.you ? 'bg-amber-100 font-bold' : 'border-t border-stone-100'}"><td class="py-1 px-2 font-mono text-stone-500">${r.rank}</td><td class="py-1 px-2 truncate">${esc(r.name)} ${r.you ? '' : `<span class="text-stone-400 text-[10px]">${pers(r.pers)}</span>`}</td><td class="py-1 px-2 text-[11px]">${r.you ? esc(r.allianceTag || '—') : `[${(W.allianceById(r.allianceId) || {}).tag}]`}</td><td class="py-1 px-2 text-right font-mono">${fmt(r.points)}</td></tr>`
+      )
+      .join('');
+    const ar = W.allianceRanking(s, now)
+      .map((r) => `<tr class="${r.you ? 'bg-sky-100 font-bold' : 'border-t border-stone-100'}"><td class="py-1 px-2 font-mono text-stone-500">${r.rank}</td><td class="py-1 px-2 truncate">[${esc(r.tag)}] ${esc(r.name)}</td><td class="py-1 px-2 text-right">${r.members}</td><td class="py-1 px-2 text-right font-mono">${fmt(r.points)}</td></tr>`)
+      .join('');
+    return `<div class="space-y-3">
+      ${card(`<div class="flex items-center justify-between gap-2"><div><div class="text-[10px] font-bold uppercase text-stone-500">Sua posição</div><div class="font-black text-2xl text-amber-700">#${me.rank} <span class="text-sm text-stone-600 font-bold">de ${rows.length}</span></div></div>
+        <div class="text-right text-xs"><div><strong class="font-mono">${fmt(me.points)}</strong> pontos</div>${above ? `<div class="text-stone-500">Faltam <strong>${fmt(Math.max(1, above.points - me.points + 1))}</strong> para passar ${esc(above.name)}</div>` : '<div class="font-bold text-emerald-700">Você lidera o mundo!</div>'}</div></div>
+        <p class="text-[11px] text-stone-500 mt-1">Pontos: 1 por nível de campo e construção, +25 por aldeia extra, +12 por oásis, +6 por nível de pesquisa, +3 por vitória, +4 por expedição bem-sucedida. Os senhores NPC crescem com o tempo.</p>`)}
+      ${card(`<h3 class="font-bold text-sm text-stone-800 mb-1">Ranking de jogadores</h3><table class="w-full text-xs"><thead><tr class="text-left text-stone-500 text-[10px] uppercase"><th class="px-2">#</th><th class="px-2">Senhor</th><th class="px-2">Aliança</th><th class="px-2 text-right">Pontos</th></tr></thead><tbody>${body}</tbody></table>`)}
+      ${card(`<h3 class="font-bold text-sm text-stone-800 mb-1">Ranking de alianças</h3><table class="w-full text-xs"><thead><tr class="text-left text-stone-500 text-[10px] uppercase"><th class="px-2">#</th><th class="px-2">Aliança</th><th class="px-2 text-right">Membros</th><th class="px-2 text-right">Pontos</th></tr></thead><tbody>${ar}</tbody></table>`)}</div>`;
+  }
+
+  // ------------------------------------------------------------------ Oásis
+  const nearCache = {};
+  function nearOases(v) {
+    const key = `${S().worldSeed}|${v.x},${v.y}`;
+    if (nearCache[key]) return nearCache[key];
+    const out = [];
+    const R = 20;
+    for (let dy = -R; dy <= R; dy++) {
+      for (let dx = -R; dx <= R; dx++) {
+        const x = v.x + dx, y = v.y + dy;
+        if (Math.abs(x) > 75 || Math.abs(y) > 75) continue;
+        const d = Math.hypot(dx, dy);
+        if (d > R) continue;
+        const t = X.generateTile(S().worldSeed, x, y);
+        if (t.type === 'oasis' && !S().villages.some((vl) => vl.x === x && vl.y === y)) out.push({ t, d });
+      }
+    }
+    out.sort((a, b) => a.d - b.d);
+    nearCache[key] = out.slice(0, 40);
+    return nearCache[key];
+  }
+  function oasisPanelHtml() {
+    const s = S();
+    const v = X.getActiveVillage();
+    const cap = X.getCapacities(v);
+    const slots = TI.world.oasisSlots(cap.resLvl);
+    const mineAll = new Set();
+    for (const vl of s.villages) for (const k of vl.oases || []) mineAll.add(k);
+    const mine = (v.oases || [])
+      .map((k) => {
+        const [x, y] = k.split(',').map(Number);
+        const t = X.generateTile(s.worldSeed, x, y);
+        return `<div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-teal-50 border border-teal-200 text-[11px]"><span class="min-w-0"><strong>${t.oasis ? esc(t.oasis.label) : 'Oásis'}</strong> <span class="text-stone-500">(${x}|${y})</span></span>
+          <button data-abandon="${k}" class="px-2 py-1 rounded bg-stone-200 hover:bg-red-100 text-stone-800 hover:text-red-800 font-bold cursor-pointer shrink-0">Abandonar</button></div>`;
+      })
+      .join('');
+    const near = nearOases(v)
+      .filter((o) => !mineAll.has(`${o.t.x},${o.t.y}`))
+      .slice(0, 6)
+      .map((o) => {
+        const def = Math.round((70 + o.t.oasis.wildlifeLevel * 55) * (o.t.oasis.defMult || 1));
+        return `<div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-stone-200 text-[11px]"><span class="min-w-0"><strong>${esc(o.t.oasis.label)}</strong><br><span class="text-stone-500">(${o.t.x}|${o.t.y}) • ${o.d.toFixed(1)} campos • feras ~${def} de defesa</span></span>
+          <button data-gooasis="${o.t.x},${o.t.y}" class="px-2 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold cursor-pointer shrink-0">Ver</button></div>`;
+      })
+      .join('');
+    return `<div class="bg-white rounded-xl border border-stone-300 p-4 shadow-sm space-y-2 text-xs">
+      <div class="flex items-center justify-between gap-2"><h3 class="font-bold text-sm text-stone-800">Oásis de ${esc(v.name)}</h3><span class="px-2 py-0.5 rounded-full bg-teal-100 text-teal-900 text-[10px] font-bold">${(v.oases || []).length}/${slots} vagas</span></div>
+      <p class="text-[11px] text-stone-500">Vagas por Residência: 1 base, 2 no Nv.3, 3 no Nv.6 e 4 no Nv.10. Oásis dourados (dois recursos) são raros e mais bem guardados.</p>
+      ${mine || '<p class="text-stone-500">Nenhum oásis conquistado nesta aldeia.</p>'}
+      <div class="font-bold text-stone-700 pt-1">Oásis livres mais próximos</div>${near || '<p class="text-stone-500">Nenhum oásis livre por perto.</p>'}</div>`;
+  }
+
+  // ------------------------------------------------------------------ Terreno (modal do mapa)
+  function perceived(t, now) {
+    const s = S();
+    const key = `${t.x},${t.y}`;
+    const it = s.intel && s.intel[key];
+    const truth = X.estimateTrue(t, now);
+    if (TI.world.intelFresh(it, now)) return { value: it.def, label: `≈ ${fmt(it.def)} (espiões, ${it.acc}%)`, fresh: true };
+    const h = TI.world.hashSeed(`${s.worldSeed}|P|${key}|${Math.floor(now / (3 * 3600000))}`) / 4294967296;
+    const val = Math.round(truth * (0.8 + 0.5 * h));
+    return { value: val, label: `${fmt(Math.round(truth * 0.75))} – ${fmt(Math.round(truth * 1.3))} (estimativa)`, fresh: false };
+  }
+  function tileExtraHtml(t, now) {
+    const s = S();
+    const v = X.getActiveVillage();
+    let h = '';
+    if (t.type === 'barbarian' && t.lord) {
+      const L = t.lord;
+      const P = TI.world.PERS[L.pers];
+      const AL = TI.world.allianceById(L.allianceId);
+      const rel = TI.world.relation(s, L);
+      const lb = TI.world.relLabel(rel);
+      const st = TI.world.stanceOf(s, L.allianceId);
+      h += `<div class="p-2.5 rounded-xl bg-violet-50 border border-violet-200 text-violet-950 space-y-0.5"><div class="font-bold">${esc(L.name)} <span class="text-[10px] px-1.5 py-0.5 rounded bg-violet-200">${P.label}</span></div>
+        <div>[${AL.tag}] ${AL.name} • Relação: <strong class="${lb.c}">${lb.t} (${rel})</strong>${st !== 'neutral' ? ` • <strong>${st === 'pact' ? 'Pacto' : 'Guerra'}</strong>` : ''}</div><div class="text-[11px]">${P.blurb}</div></div>`;
+    }
+    if (t.type === 'oasis' && t.oasis) {
+      const mine = s.villages.some((vl) => (vl.oases || []).includes(`${t.x},${t.y}`));
+      const slots = TI.world.oasisSlots(X.getCapacities(v).resLvl);
+      h += `<div class="p-2.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-950 space-y-0.5"><div><strong>Feras:</strong> ${TI.world.animalsOf(t.oasis.wildlifeLevel)} (nível ${t.oasis.wildlifeLevel})</div>
+        ${t.oasis.res2 ? '<div class="font-bold text-amber-700">Oásis dourado: bônus em dois recursos!</div>' : ''}
+        <div>Vagas de oásis em ${esc(v.name)}: <strong>${(v.oases || []).length}/${slots}</strong> ${mine ? '• <strong>Este oásis já é seu</strong>' : (v.oases || []).length >= slots ? '• <span class="text-red-700 font-bold">sem vaga: suba a Residência ou abandone um oásis</span>' : ''}</div></div>`;
+    }
+    if (t.type === 'barbarian' || t.type === 'oasis') {
+      const it = s.intel && s.intel[`${t.x},${t.y}`];
+      if (TI.world.intelFresh(it, now)) {
+        const ageMin = Math.max(0, Math.round((now - it.at) / 60000));
+        h += `<div class="p-2.5 rounded-xl bg-stone-100 border border-stone-300 text-stone-800 space-y-0.5"><div class="font-bold inline-flex items-center gap-1.5">${X.svgIcon('scout', 'w-4 h-4')}Relatório dos espiões (há ${ageMin} min)</div>
+          <div>Defesa ≈ <strong>${fmt(it.def)}</strong> (precisão ${it.acc}%)${it.regen != null && t.type === 'barbarian' ? ` • recursos ${it.regen}%` : ''}</div>${it.loot ? `<div class="text-[11px]">Saque: ~${fmt(it.loot.wood)} Mad, ~${fmt(it.loot.clay)} Bar, ~${fmt(it.loot.iron)} Fer, ~${fmt(it.loot.crop)} Cer</div>` : ''}</div>`;
+      }
+      const sc = v.troops.scout || 0;
+      const q = Math.max(1, Math.min(sc, Math.floor(Number(X.ui.spyQty) || 1)));
+      const counter = TI.world.counterIntel(t);
+      const esp = X.curTech().spy;
+      const pr = Math.round(Math.min(0.97, 0.15 + 0.85 * ((q * esp) / (q * esp + counter))) * 100);
+      const dist = Math.hypot(t.x - v.x, t.y - v.y);
+      const sec = Math.max(4, Math.round((Math.max(1, dist) / (X.UNIT_CONFIG.scout.speed * X.curTech().speed)) * 3600));
+      h += `<div class="p-2.5 rounded-xl bg-white border border-stone-300 space-y-1.5"><div class="font-bold text-stone-800">Espionagem</div>
+        ${sc > 0 ? `<div class="flex items-center gap-2"><span>Espiões (${sc} em casa):</span><input id="spyQty" type="number" inputmode="numeric" min="1" max="${sc}" value="${q}" class="w-16 px-1.5 py-1 rounded border border-stone-300 font-mono text-xs text-right bg-white" /><span id="spyOdds" class="text-[11px] text-stone-600">sucesso ~${pr}% • ${X.fmtTime(sec)}</span></div>
+          <button id="btnSendSpy" class="w-full py-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-white font-bold cursor-pointer">Enviar espiões</button>` : '<p class="text-stone-500">Treine Espiões no Quartel para saber a defesa real antes de atacar.</p>'}</div>`;
+    }
+    if (t.type === 'player_village') {
+      const pv = s.villages.find((vl) => vl.x === t.x && vl.y === t.y);
+      if (pv && pv.id !== v.id) h += `<button id="btnGoReinforce" data-dest="${pv.id}" class="w-full py-2.5 rounded-xl bg-sky-700 hover:bg-sky-600 text-white font-bold cursor-pointer">Enviar reforços para ${esc(pv.name)}</button>`;
+    }
+    return h;
+  }
+
+  // ------------------------------------------------------------------ Renomear aldeia
+  function renameHtml(v) {
+    const s = S();
+    if (v.id === s.villages[0].id) return '';
+    if (v.renamed) return `<div class="text-[11px] text-stone-500">Nome definido (renomeação única já usada).</div>`;
+    return `<div class="flex flex-wrap items-center gap-2 p-2 rounded-lg bg-white border border-stone-200 text-[11px]"><span class="font-bold text-stone-700">Renomear (uma única vez):</span>
+      <input id="renameIn" type="text" maxlength="24" value="${esc(X.ui.renameDraft != null ? X.ui.renameDraft : v.name)}" class="flex-1 min-w-[8rem] px-2 py-1 rounded border border-stone-300 bg-white text-xs" />
+      <button id="btnRename" class="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer">Renomear</button></div>`;
+  }
+
+  // ------------------------------------------------------------------ painéis completos
+  function milPanel(v, now) {
+    const t = X.ui.milTab;
+    return milBar() + (t === 'research' ? researchHtml(v, now) : t === 'adv' ? advHtml(v, now) : reinfHtml(v, now));
+  }
+
+  // ------------------------------------------------------------------ ações
+  const done = (msg, err, snd) => {
+    if (snd) X.play(snd);
+    X.saveNow();
+    X.setToast(msg, !!err);
+  };
+  function aliveTroops(v) {
+    return v.troops;
+  }
+  function bind() {
+    const s = S();
+    const ui = X.ui;
+    const v = X.getActiveVillage();
+    const on = (sel, fn) => document.querySelectorAll(sel).forEach((el) => (el.onclick = () => fn(el)));
+    document.querySelectorAll('details[data-dopen]').forEach((d) => { d.ontoggle = () => { ui.diploOpen = ui.diploOpen || {}; ui.diploOpen[d.dataset.dopen] = d.open; }; });
+    on('[data-miltab]', (el) => { ui.milTab = el.dataset.miltab; X.render(); });
+    on('[data-allytab]', (el) => { ui.allyTab = el.dataset.allytab; X.render(); });
+
+    // Pesquisa
+    on('[data-research]', (el) => {
+      const id = el.dataset.research;
+      const acad = maxLvl('academy');
+      const block = TI.research.blocker(id, s.tech, acad, s.research, v.resources);
+      if (block) return X.setToast(block, true);
+      const cur = TI.research.level(s.tech, id);
+      const cost = TI.research.cost(id, cur);
+      spend(v.resources, cost);
+      const sec = TI.research.seconds(id, cur, acad);
+      const now = Date.now();
+      s.research = { id, level: cur + 1, startedAt: now, endsAt: now + sec * 1000 };
+      done(`Pesquisa iniciada: ${TI.research.TECHS[id].name} Nv.${cur + 1}`, false, 'build');
+      X.render();
+    });
+    const sc = document.getElementById('btnUseScroll');
+    if (sc) sc.onclick = () => {
+      if (!s.research || (s.scrolls || 0) < 1) return;
+      s.scrolls -= 1;
+      s.research.endsAt -= TI.research.SCROLL_SEC * 1000;
+      done('Pergaminho usado: -2 h de pesquisa.', false, 'build');
+      X.render();
+    };
+
+    // Seletores de tropas (expedição e reforço)
+    document.querySelectorAll('[data-xunit]').forEach((inp) => {
+      const [kind, u] = inp.dataset.xunit.split(':');
+      const apply = (commit) => {
+        const have = X.getActiveVillage().troops[u] || 0;
+        const val = Math.max(0, Math.min(have, Math.floor(Number(inp.value) || 0)));
+        selOf(kind)[u] = val;
+        if (commit) inp.value = val;
+        kind === 'adv' ? refreshAdv() : refreshReinf();
+      };
+      inp.oninput = () => apply(false);
+      inp.onchange = () => apply(true);
+    });
+    const setAll = (kind, fn) => {
+      const vv = X.getActiveVillage();
+      const sel = selOf(kind);
+      for (const u of UNITS) sel[u] = fn(vv.troops[u] || 0);
+      X.render();
+    };
+    on('[data-xall]', (el) => setAll(el.dataset.xall, (n) => n));
+    on('[data-xnone]', (el) => setAll(el.dataset.xnone, () => 0));
+    on('[data-xmax]', (el) => { const [k, u] = el.dataset.xmax.split(':'); selOf(k)[u] = X.getActiveVillage().troops[u] || 0; X.render(); });
+    on('[data-xzero]', (el) => { const [k, u] = el.dataset.xzero.split(':'); selOf(k)[u] = 0; X.render(); });
+
+    // Expedições
+    on('[data-sendadv]', (el) => {
+      const now = Date.now();
+      const slot = TI.adv.slotOf(now);
+      const idx = Number(el.dataset.sendadv);
+      const opt = TI.adv.options(s.worldSeed, slot).find((o) => o.idx === idx);
+      if (!opt) return X.setToast('Esta aventura não está mais disponível.', true);
+      if ((s.advTaken[slot] || []).includes(idx)) return X.setToast('Você já enviou esta aventura.', true);
+      const cap = X.getCapacities(v);
+      if ((s.expeditions || []).length >= TI.adv.maxActive(cap.barracksLvl)) return X.setToast('Todas as vagas de expedição estão ocupadas.', true);
+      const sel = TI.combat.clampSelection(selOf('adv'), v.troops);
+      const pow = TI.adv.power(sel, X.UNIT_CONFIG, X.curTech().atk, X.curTech().def);
+      if (pow < TI.adv.minPower(opt)) return X.setToast('Força insuficiente para esta aventura.', true);
+      const sent = X.makeTroops(sel);
+      for (const u of UNITS) v.troops[u] -= sel[u];
+      s.advTaken[slot] = [...(s.advTaken[slot] || []), idx];
+      s.expeditions.push({ id: `e_${now}_${idx}`, opt, villageId: v.id, troops: sent, power: pow, startedAt: now, endsAt: now + TI.adv.durationMs(opt, X.curTech().speed) });
+      ui.advSel = {};
+      done(`Expedição enviada: ${TI.adv.TYPES[opt.type].name}.`, false, 'build');
+      X.render();
+    });
+
+    // Reforços
+    const dsel = document.getElementById('reinfDest');
+    if (dsel) dsel.onchange = () => { ui.reinfDest = dsel.value; X.render(); };
+    const bsr = document.getElementById('btnSendReinf');
+    if (bsr) bsr.onclick = () => {
+      const dest = s.villages.find((x) => x.id === ui.reinfDest);
+      const sel = TI.combat.clampSelection(selOf('reinf'), v.troops);
+      if (!dest || dest.id === v.id || sumTroops(sel) === 0) return X.setToast('Escolha o destino e as tropas.', true);
+      const spd = TI.combat.slowestSpeed(sel, X.UNIT_CONFIG) * X.curTech().speed;
+      const dist = Math.hypot(dest.x - v.x, dest.y - v.y);
+      const travelMs = Math.max(4000, Math.round((Math.max(1, dist) / spd) * 3600000));
+      const now = Date.now();
+      for (const u of UNITS) v.troops[u] -= sel[u];
+      s.marches.push({ id: `m_${now}_r`, originVillageId: v.id, mission: 'reinforce', targetVillageId: dest.id, targetX: dest.x, targetY: dest.y, targetName: `Reforços → ${dest.name}`, troops: X.makeTroops(sel), status: 'outgoing', departedAt: now, arrivesAt: now + travelMs, travelMs, loot: { wood: 0, clay: 0, iron: 0, crop: 0 } });
+      ui.reinfSel = {};
+      done(`Reforços a caminho de ${dest.name}.`, false, 'build');
+      X.render();
+    };
+    on('[data-recall]', (el) => {
+      const [vid, gid] = el.dataset.recall.split('|');
+      const dest = s.villages.find((x) => x.id === vid);
+      const g = dest && dest.garrison.find((x) => x.id === gid);
+      if (!g) return;
+      const origin = s.villages.find((x) => x.id === g.fromId);
+      if (!origin) return X.setToast('A aldeia de origem não existe mais.', true);
+      const spd = TI.combat.slowestSpeed(g.troops, X.UNIT_CONFIG) * X.curTech().speed;
+      const dist = Math.hypot(dest.x - origin.x, dest.y - origin.y);
+      const travelMs = Math.max(4000, Math.round((Math.max(1, dist) / Math.max(1, spd)) * 3600000));
+      const now = Date.now();
+      s.marches.push({ id: `m_${now}_b`, originVillageId: origin.id, mission: 'recall', targetX: dest.x, targetY: dest.y, targetName: `Retorno de ${dest.name}`, troops: X.makeTroops(g.troops), status: 'returning', departedAt: now, arrivesAt: now + travelMs, travelMs, loot: { wood: 0, clay: 0, iron: 0, crop: 0 } });
+      dest.garrison = dest.garrison.filter((x) => x.id !== gid);
+      done(`Tropas voltando para ${origin.name}.`, false, 'build');
+      X.render();
+    });
+    const goR = document.getElementById('btnGoReinforce');
+    if (goR) goR.onclick = () => { ui.inspectedTile = null; ui.tileConfirm = null; ui.tab = 'barracks'; ui.milTab = 'reinf'; ui.reinfDest = goR.dataset.dest; X.render(); };
+
+    // Espionagem
+    const sq = document.getElementById('spyQty');
+    if (sq) {
+      sq.oninput = () => { ui.spyQty = Math.max(1, Math.floor(Number(sq.value) || 1)); };
+      sq.onchange = () => { sq.value = Math.max(1, Math.min(v.troops.scout || 1, Math.floor(Number(sq.value) || 1))); ui.spyQty = Number(sq.value); };
+    }
+    const bs = document.getElementById('btnSendSpy');
+    if (bs) bs.onclick = () => {
+      const t = ui.inspectedTile;
+      const have = v.troops.scout || 0;
+      const n = Math.max(1, Math.min(have, Math.floor(Number(ui.spyQty) || 1)));
+      if (!t || have < 1) return X.setToast('Sem espiões em casa.', true);
+      const dist = Math.hypot(t.x - v.x, t.y - v.y);
+      const travelMs = Math.max(4000, Math.round((Math.max(1, dist) / (X.UNIT_CONFIG.scout.speed * X.curTech().speed)) * 3600000));
+      const now = Date.now();
+      v.troops.scout -= n;
+      s.marches.push({ id: `m_${now}_s`, originVillageId: v.id, mission: 'spy', targetX: t.x, targetY: t.y, targetName: `Espionagem (${t.x}|${t.y})`, troops: X.makeTroops({ scout: n }), status: 'outgoing', departedAt: now, arrivesAt: now + travelMs, travelMs, loot: { wood: 0, clay: 0, iron: 0, crop: 0 } });
+      ui.inspectedTile = null;
+      done(`${n} espião(ões) enviados.`, false, 'build');
+      X.render();
+    };
+
+    // Diplomacia
+    const needRes = (obj) => X.canAfford(v.resources, obj);
+    const setRel = (allianceId, fn) => {
+      for (const l of TI.world.lords(s.worldSeed)) if (l.allianceId === allianceId) s.relations[l.id] = fn(Number(s.relations[l.id]) || 0, l);
+    };
+    on('[data-pact]', (el) => {
+      const id = el.dataset.pact;
+      const c = TI.world.pactCost(s);
+      const cost = { wood: c, clay: c, iron: c, crop: c };
+      if (!s.alliance) return X.setToast('Funde sua aliança primeiro.', true);
+      if (!needRes(cost)) return X.setToast('Recursos insuficientes.', true);
+      spend(v.resources, cost);
+      s.diplomacy[id] = { status: 'pact', since: Date.now(), nextTributeAt: Date.now() + 8 * 3600000 };
+      setRel(id, (d, l) => Math.max(d, 25 - TI.world.PERS[l.pers].baseRel));
+      s.stats.pacts++;
+      done(`Pacto firmado com [${TI.world.allianceById(id).tag}]!`, false, 'victory');
+      X.render();
+    });
+    on('[data-war]', (el) => {
+      const id = el.dataset.war;
+      s.diplomacy[id] = { status: 'war', since: Date.now(), nextTributeAt: 0 };
+      setRel(id, (d) => Math.min(d, -30));
+      done(`Guerra declarada a [${TI.world.allianceById(id).tag}]. Prepare as defesas!`, true, 'alert');
+      X.render();
+    });
+    on('[data-breakpact]', (el) => {
+      const id = el.dataset.breakpact;
+      delete s.diplomacy[id];
+      setRel(id, (d) => d - 20);
+      done(`Pacto com [${TI.world.allianceById(id).tag}] rompido.`, true, 'defeat');
+      X.render();
+    });
+    on('[data-peace]', (el) => {
+      const id = el.dataset.peace;
+      const c = TI.world.PEACE_COST;
+      const cost = { wood: c, clay: c, iron: c, crop: c };
+      if (!needRes(cost)) return X.setToast('Recursos insuficientes.', true);
+      spend(v.resources, cost);
+      delete s.diplomacy[id];
+      setRel(id, (d, l) => Math.max(d, -10 - TI.world.PERS[l.pers].baseRel));
+      done(`Paz restabelecida com [${TI.world.allianceById(id).tag}].`, false, 'victory');
+      X.render();
+    });
+    on('[data-gift]', (el) => {
+      const L = TI.world.lordById(s.worldSeed, el.dataset.gift);
+      const cost = { wood: GIFT_EACH, clay: GIFT_EACH, iron: GIFT_EACH, crop: GIFT_EACH };
+      if (!L || !needRes(cost)) return X.setToast('Recursos insuficientes.', true);
+      spend(v.resources, cost);
+      const gain = TI.world.giftGain(GIFT_EACH * 4, L.pers);
+      s.relations[L.id] = (Number(s.relations[L.id]) || 0) + gain;
+      s.stats.gifts++;
+      done(`${L.short} gostou do presente (+${gain} de relação).`, false, 'build');
+      X.render();
+    });
+
+    // Oásis
+    on('[data-abandon]', (el) => {
+      const key = el.dataset.abandon;
+      v.oases = (v.oases || []).filter((k) => k !== key);
+      done('Oásis abandonado.', false, 'defeat');
+      X.render();
+    });
+    on('[data-gooasis]', (el) => {
+      const [x, y] = el.dataset.gooasis.split(',').map(Number);
+      ui.tab = 'map';
+      ui.mapCenter = { x, y };
+      ui.inspectedTile = X.generateTile(s.worldSeed, x, y);
+      ui.tileConfirm = null;
+      X.render();
+    });
+
+    // Renomear
+    const rin = document.getElementById('renameIn');
+    if (rin) rin.oninput = () => { ui.renameDraft = rin.value; };
+    const rb = document.getElementById('btnRename');
+    if (rb) rb.onclick = () => {
+      const name = String((rin && rin.value) || '').trim().replace(/\s+/g, ' ');
+      if (v.renamed || v.id === s.villages[0].id) return;
+      if (name.length < 3 || name.length > 24) return X.setToast('O nome precisa ter de 3 a 24 caracteres.', true);
+      const old = v.name;
+      v.name = name;
+      v.renamed = true;
+      for (const vl of s.villages) for (const g of vl.garrison || []) if (g.fromId === v.id) g.fromName = name;
+      ui.renameDraft = null;
+      done(`"${old}" agora se chama "${name}".`, false, 'victory');
+      X.render();
+    };
+  }
+
+  function refreshReinf() {
+    const v = X.getActiveVillage();
+    const sel = TI.combat.clampSelection(selOf('reinf'), v.troops);
+    const n = sumTroops(sel);
+    const dest = S().villages.find((x) => x.id === X.ui.reinfDest);
+    const spd = TI.combat.slowestSpeed(sel, X.UNIT_CONFIG) * X.curTech().speed;
+    const sec = dest && spd > 0 ? Math.max(4, Math.round((Math.max(1, Math.hypot(dest.x - v.x, dest.y - v.y)) / spd) * 3600)) : 0;
+    const set = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+    set('reinfCount', fmt(n));
+    set('reinfTime', n > 0 ? X.fmtTime(sec) : '—');
+    const b = document.getElementById('btnSendReinf');
+    if (b) b.disabled = n === 0;
+  }
+
+  TI.xui = {
+    init(ctx) { X = ctx; },
+    milBar, allyBar, milPanel, diploHtml, rankingHtml, oasisPanelHtml, tileExtraHtml, renameHtml, perceived, bind, aliveTroops,
+    // Aldeia de reforços pode mudar o tópico do texto das marchas
+    missionLabel(m) {
+      return m.status === 'returning' ? 'Voltando de' : m.mission === 'settle' ? 'Colonização →' : m.mission === 'oasis' ? 'Oásis →' : m.mission === 'spy' ? 'Espionagem →' : m.mission === 'reinforce' ? 'Reforços →' : 'Saque →';
+    },
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+  </script>
+  <script>
 // ========================================================================
-// TRAVIAN IDLE V1.8.0 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
+// TRAVIAN IDLE V1.9.0 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
 // ========================================================================
 (function () {
   // Credenciais do Supabase configuradas:
@@ -531,6 +1686,7 @@ button, select, input, summary { touch-action: manipulation; }
   const MAX_FIELD_LEVEL = 10;
   const MAX_BUILDING_LEVEL = 10;
   const TI = window.TI;
+  let curTech = TI.research.mults({}); // multiplicadores da pesquisa (atualizados a cada simulação)
   let curEvent = null; // evento global ativo (afeta tempo de obra e produção exibida)
   // Fila de obras: 2 vagas + 1 a cada 4 níveis do Edifício Principal (Nv.4: 3 vagas, Nv.8: 4 vagas)
   function queueLimit(v) {
@@ -700,12 +1856,25 @@ button, select, input, summary { touch-action: manipulation; }
     residence: {
       name: 'Residência',
       tagline: 'Libera Colonizadores (Nv.5+)',
-      desc: 'Permite recrutar Colonizadores (Nv.5) para fundar novas aldeias. A partir do Nv.6, cada nível reduz em 10% o tempo de treino dos Colonizadores (Nv.10: -50%).',
+      desc: 'Permite recrutar Colonizadores (Nv.5) para fundar novas aldeias. A partir do Nv.6, cada nível reduz em 10% o tempo de treino dos Colonizadores (Nv.10: -50%). Define também as vagas de oásis da aldeia: 1 base, 2 no Nv.3, 3 no Nv.6 e 4 no Nv.10.',
       baseCost: { wood: 580, clay: 460, iron: 350, crop: 180 },
       baseTime: 45,
       allowMultiple: false,
       reqs: [{ b: 'main_building', lvl: 5, label: 'Edifício Principal Nv. 5' }],
       grad: 'from-purple-700 to-stone-900 border-purple-400',
+    },
+    academy: {
+      name: 'Academia',
+      tagline: 'Pesquisa melhorias militares',
+      desc: 'Centro de estudos: libera a árvore de pesquisa (Armamento, Armadura, Logística, Pilhagem, Espionagem, Medicina e Cartografia). O nível da pesquisa não passa do nível da Academia, e cada nível acima do 1 reduz em 4% o tempo de pesquisa (até -50%). Veja na aba Quartel > Pesquisa.',
+      baseCost: { wood: 420, clay: 360, iron: 440, crop: 160 },
+      baseTime: 40,
+      allowMultiple: false,
+      reqs: [
+        { b: 'main_building', lvl: 4, label: 'Edifício Principal Nv. 4' },
+        { b: 'barracks', lvl: 2, label: 'Quartel Nv. 2' },
+      ],
+      grad: 'from-violet-700 to-stone-900 border-violet-400',
     },
   };
 
@@ -718,6 +1887,7 @@ button, select, input, summary { touch-action: manipulation; }
     'barracks',
     'cranny',
     'residence',
+    'academy',
   ];
 
   const UNIT_CONFIG = {
@@ -1276,6 +2446,14 @@ button, select, input, summary { touch-action: manipulation; }
       const br = t.barbarian;
       br.defense = Math.round(br.defense * b.foeDef);
       for (const k of ['wood', 'clay', 'iron', 'crop']) br.loot[k] = Math.round(br.loot[k] * b.foeLoot);
+      const lord = TI.world.tileLord(worldSeed, x, y);
+      if (lord) {
+        const P = TI.world.PERS[lord.pers];
+        t.lord = lord;
+        br.defense = Math.round(br.defense * P.def);
+        for (const k of ['wood', 'clay', 'iron', 'crop']) br.loot[k] = Math.round(br.loot[k] * P.loot);
+        br.name = `${lord.name} Nv.${br.level}`;
+      }
     } else if (t.type === 'oasis' && t.oasis) {
       t.oasis.defMult = b.foeDef;
     }
@@ -1293,7 +2471,7 @@ button, select, input, summary { touch-action: manipulation; }
         rRoll < 0.25 ? 'wood' : rRoll < 0.5 ? 'clay' : rRoll < 0.75 ? 'iron' : 'crop';
       const percent = rng() < 0.28 ? 50 : 25;
       const wildlifeLevel = Math.min(12, Math.max(1, Math.floor(dist / 7) + 1));
-      return {
+      const oasisObj = {
         x,
         y,
         type: 'oasis',
@@ -1304,6 +2482,16 @@ button, select, input, summary { touch-action: manipulation; }
           wildlifeLevel,
         },
       };
+      const dualRoll = rng();
+      if (dualRoll < 0.14) {
+        const others = ['wood', 'clay', 'iron', 'crop'].filter((r) => r !== resource);
+        const res2 = others[Math.floor(rng() * others.length)];
+        oasisObj.oasis.res2 = res2;
+        oasisObj.oasis.percent2 = 25;
+        oasisObj.oasis.label = `+${percent}% ${FIELD_CONFIG[resource].label} e +25% ${FIELD_CONFIG[res2].label}`;
+        oasisObj.oasis.wildlifeLevel = Math.min(14, wildlifeLevel + 2);
+      }
+      return oasisObj;
     }
 
     if (roll < 0.27) {
@@ -1365,6 +2553,8 @@ button, select, input, summary { touch-action: manipulation; }
       x,
       y,
       oases: [],
+      garrison: [],
+      renamed: false,
       resources: { wood: 750, clay: 750, iron: 750, crop: 750 },
       fields: makeFields(dist),
       slots: makeSlots(),
@@ -1398,6 +2588,14 @@ button, select, input, summary { touch-action: manipulation; }
       nextEventAt: now + 35 * 60000,
       market: { taken: {}, offers: [] },
       alertState: {},
+      tech: {},
+      research: null,
+      expeditions: [],
+      advTaken: {},
+      scrolls: 0,
+      intel: {},
+      relations: {},
+      diplomacy: {},
       soundEnabled: true,
       progressAt: 0,
       lastUpdated: now,
@@ -1476,6 +2674,19 @@ button, select, input, summary { touch-action: manipulation; }
       offers: (s.market && Array.isArray(s.market.offers) ? s.market.offers : []).filter((o) => o && o.give && o.want && TI.market.RES.includes(o.give.res) && TI.market.RES.includes(o.want.res)),
     };
     s.alertState = s.alertState && typeof s.alertState === 'object' ? s.alertState : {};
+    s.tech = {};
+    for (const id of TI.research.ORDER) s.tech[id] = TI.research.level(raw.tech, id);
+    s.research = raw.research && TI.research.TECHS[raw.research.id] && Number(raw.research.endsAt) > 0 ? { id: raw.research.id, level: Math.floor(n(raw.research.level, 1)), startedAt: n(raw.research.startedAt, now), endsAt: n(raw.research.endsAt, now) } : null;
+    s.expeditions = (Array.isArray(raw.expeditions) ? raw.expeditions : []).filter((e) => e && e.opt && TI.adv.TYPES[e.opt.type] && Number(e.endsAt) > 0).map((e) => ({ ...e, troops: makeTroops(e.troops), power: n(e.power, 0) }));
+    s.advTaken = raw.advTaken && typeof raw.advTaken === 'object' ? raw.advTaken : {};
+    s.scrolls = Math.max(0, Math.floor(n(raw.scrolls, 0)));
+    s.intel = raw.intel && typeof raw.intel === 'object' ? raw.intel : {};
+    s.relations = raw.relations && typeof raw.relations === 'object' ? raw.relations : {};
+    s.diplomacy = {};
+    for (const a of TI.world.ALLIANCES) {
+      const d = raw.diplomacy && raw.diplomacy[a.id];
+      if (d && (d.status === 'pact' || d.status === 'war')) s.diplomacy[a.id] = { status: d.status, since: n(d.since, now), nextTributeAt: n(d.nextTributeAt, now + 8 * 3600000) };
+    }
     s.marches = (Array.isArray(s.marches) ? s.marches : [])
       .filter((m) => m && typeof m === 'object')
       .map((m) => ({ ...m, troops: makeTroops(m.troops), loot: { wood: 0, clay: 0, iron: 0, crop: 0, ...(m.loot || {}) } }));
@@ -1496,6 +2707,8 @@ button, select, input, summary { touch-action: manipulation; }
         x: n(v.x, 0),
         y: n(v.y, 0),
         oases: Array.isArray(v.oases) ? v.oases : [],
+        garrison: (Array.isArray(v.garrison) ? v.garrison : []).filter((g) => g && g.fromId).map((g, gi) => ({ id: g.id || 'g_' + i + '_' + gi, fromId: g.fromId, fromName: String(g.fromName || 'Aldeia'), troops: makeTroops(g.troops) })),
+        renamed: !!v.renamed,
         resources: { wood: Math.max(0, n(r.wood, 0)), clay: Math.max(0, n(r.clay, 0)), iron: Math.max(0, n(r.iron, 0)), crop: Math.max(0, n(r.crop, 0)) },
         fields: defaults.map((d) => {
           const f = rawFields.find((x) => x && x.id === d.id);
@@ -1578,8 +2791,12 @@ button, select, input, summary { touch-action: manipulation; }
     const bio = biomeOfVillage(village, worldSeed);
     let raw = 40 + w.flat;
     for (const u of UNIT_ORDER) raw += (village.troops[u] || 0) * UNIT_CONFIG[u].def;
+    let garr = 0;
+    for (const g of village.garrison || []) for (const u of UNIT_ORDER) garr += ((g.troops && g.troops[u]) || 0) * UNIT_CONFIG[u].def;
+    raw += garr;
     return {
-      power: Math.round(raw * (1 + w.pct / 100) * (1 + bio.def / 100)),
+      garrisonPower: garr,
+      power: Math.round(raw * (1 + w.pct / 100) * (1 + bio.def / 100) * curTech.def),
       biomeId: bio.id,
       biomePct: bio.def,
       wallLvl: w.lvl,
@@ -1637,7 +2854,8 @@ button, select, input, summary { touch-action: manipulation; }
       const [ox, oy] = key.split(',').map(Number);
       const tile = generateTile(worldSeed, ox, oy);
       if (tile.type === 'oasis' && tile.oasis) {
-        bonus[tile.oasis.resource] += tile.oasis.percent;
+        const ob = TI.world.oasisBonuses(tile.oasis);
+        for (const k of Object.keys(ob)) bonus[k] += ob[k];
       }
     }
     let upkeep = 0;
@@ -1716,7 +2934,7 @@ button, select, input, summary { touch-action: manipulation; }
   function getRegen(barbStates, x, y, nowMs) {
     const entry = barbStates[`${x},${y}`];
     if (!entry) return 1;
-    return Math.min(1, Math.max(0.15, (nowMs - entry.lastRaidedAt) / (4 * 3600000)));
+    return Math.min(1, Math.max(0.15, (nowMs - entry.lastRaidedAt) / (4 * 3600000 * (entry.regenMul || 1))));
   }
 
   function checkReqs(bType, village) {
@@ -1757,6 +2975,7 @@ button, select, input, summary { touch-action: manipulation; }
     const villages = prev.villages.map((v) => ({
       ...v,
       oases: [...(v.oases || [])],
+      garrison: (v.garrison || []).map((g) => ({ ...g, troops: makeTroops(g.troops) })),
       resources: { ...v.resources },
       fields: v.fields.map((f) => ({ ...f })),
       slots: normalizeSlots(v.slots),
@@ -1787,6 +3006,17 @@ button, select, input, summary { touch-action: manipulation; }
       offers: ((prev.market && prev.market.offers) || []).map((o) => ({ ...o, give: { ...o.give }, want: { ...o.want } })),
     };
     let history = prev.history || [];
+    const tech = { ...(prev.tech || {}) };
+    let research = prev.research ? { ...prev.research } : null;
+    let expeditions = (prev.expeditions || []).map((e) => ({ ...e, troops: makeTroops(e.troops) }));
+    let scrolls = Number(prev.scrolls) || 0;
+    const intel = { ...(prev.intel || {}) };
+    const relations = { ...(prev.relations || {}) };
+    const diplomacy = {};
+    for (const k of Object.keys(prev.diplomacy || {})) diplomacy[k] = { ...prev.diplomacy[k] };
+    const advTaken = { ...(prev.advTaken || {}) };
+    curTech = TI.research.mults(tech);
+    const dipView = () => ({ diplomacy, relations, worldSeed: prev.worldSeed, peaceEndsAt: prev.peaceEndsAt });
 
     // 1. Treinamento de tropas
     for (const v of villages) {
@@ -1841,9 +3071,76 @@ button, select, input, summary { touch-action: manipulation; }
     }
     caravans = keptCaravans;
 
+    // 2b. Pesquisa da Academia
+    if (research && endCursor >= research.endsAt) {
+      cloud.dirty = true;
+      const T = TI.research.TECHS[research.id];
+      tech[research.id] = Math.max(tech[research.id] || 0, research.level);
+      stats.researched++;
+      curTech = TI.research.mults(tech);
+      reports.unshift({ id: `r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, ts: research.endsAt, title: `Pesquisa concluída: ${T.name} Nv.${research.level}`, kind: 'event', outcome: 'victory', info: `${T.desc} Efeito total: +${research.level * T.per}${T.unit}.` });
+      notes.push({ title: 'Pesquisa concluída', body: `${T.name} Nv.${research.level}`, tag: 'research' });
+      if (!event) event = { sound: 'build', toast: `Pesquisa concluída: ${T.name} Nv.${research.level}!` };
+      research = null;
+    }
+
+    // 2c. Expedições e aventuras
+    const keptExp = [];
+    for (const e of expeditions) {
+      if (endCursor < e.endsAt) { keptExp.push(e); continue; }
+      cloud.dirty = true;
+      const ov = villages.find((x) => x.id === e.villageId) || villages[0];
+      const oc = getCapacities(ov);
+      const rs = TI.adv.resolve(e.opt, e.power, { adv: curTech.adv, loss: curTech.loss }, Math.random);
+      const lr = TI.combat.applyLosses(e.troops, rs.lossRate, UNIT_ORDER);
+      for (const u of UNIT_ORDER) ov.troops[u] = (ov.troops[u] || 0) + lr.survivors[u];
+      ov.resources.wood = Math.min(oc.warehouse, ov.resources.wood + rs.rewards.wood);
+      ov.resources.clay = Math.min(oc.warehouse, ov.resources.clay + rs.rewards.clay);
+      ov.resources.iron = Math.min(oc.warehouse, ov.resources.iron + rs.rewards.iron);
+      ov.resources.crop = Math.min(oc.granary, ov.resources.crop + rs.rewards.crop);
+      scrolls += rs.scrolls;
+      stats.expeditions++;
+      if (rs.success) stats.expWon++;
+      stats.troopsLost += lr.totalLost;
+      const TY = TI.adv.TYPES[e.opt.type];
+      const rsum = rs.rewards.wood + rs.rewards.clay + rs.rewards.iron + rs.rewards.crop;
+      reports.unshift({
+        id: `r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        ts: e.endsAt,
+        title: `Expedição: ${TY.name} (${TI.adv.TIERS[e.opt.tier - 1].tag})`,
+        kind: 'event',
+        outcome: rs.success ? 'victory' : 'defeat',
+        info: `${rs.success ? 'Sucesso!' : 'A expedição fracassou.'} Força ${e.power} vs exigência ${e.opt.req}. Butim: +${rs.rewards.wood} Mad, +${rs.rewards.clay} Bar, +${rs.rewards.iron} Fer, +${rs.rewards.crop} Cer${rs.scrolls ? `, +${rs.scrolls} pergaminho(s)` : ''}. Baixas: ${lr.totalLost > 0 ? TI.combat.describeLosses(lr.lost, UNIT_CONFIG) : 'nenhuma'}. As tropas voltaram a ${ov.name}.`,
+      });
+      notes.push({ title: rs.success ? 'Expedição bem-sucedida' : 'Expedição fracassada', body: `${TY.name}: ${fmtNum(rsum)} recursos${rs.scrolls ? ' + pergaminho' : ''}.`, tag: 'adv' });
+      if (!event) event = { sound: rs.success ? 'victory' : 'defeat', toast: rs.success ? `Expedição concluída: ${TY.name}!` : `Expedição fracassou: ${TY.name}.` };
+    }
+    expeditions = keptExp;
+
+    // 2d. Tributo dos pactos de não agressão
+    for (const aid of Object.keys(diplomacy)) {
+      const d = diplomacy[aid];
+      if (d.status !== 'pact') continue;
+      if (!d.nextTributeAt) d.nextTributeAt = endCursor + 8 * 3600000;
+      if (endCursor >= d.nextTributeAt) {
+        cloud.dirty = true;
+        d.nextTributeAt = endCursor + 8 * 3600000;
+        const tv0 = villages[Math.floor(Math.random() * villages.length)];
+        const tc = getCapacities(tv0);
+        const tr = TI.world.tribute(prev, aid, endCursor);
+        tv0.resources.wood = Math.min(tc.warehouse, tv0.resources.wood + tr.wood);
+        tv0.resources.clay = Math.min(tc.warehouse, tv0.resources.clay + tr.clay);
+        tv0.resources.iron = Math.min(tc.warehouse, tv0.resources.iron + tr.iron);
+        tv0.resources.crop = Math.min(tc.granary, tv0.resources.crop + tr.crop);
+        const AL = TI.world.allianceById(aid);
+        reports.unshift({ id: `r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, ts: endCursor, title: `Tributo de [${AL.tag}] ${AL.name}`, kind: 'trade', outcome: 'victory', info: `Seu aliado enviou ${tr.wood} de cada recurso para ${tv0.name}.` });
+        notes.push({ title: 'Tributo recebido', body: `[${AL.tag}] enviou ${tr.wood} de cada recurso.`, tag: 'tribute' });
+      }
+    }
+
     // 3. Marchas militares e colonização
     const keptMarches = [];
-    const atkBonusMult = 1 + getAllianceBonuses(alliance).atkPct / 100;
+    const atkBonusMult = (1 + getAllianceBonuses(alliance).atkPct / 100) * curTech.atk;
     for (let m of marches) {
       const origin = villages.find((v) => v.id === m.originVillageId) || villages[0];
       if (m.status === 'outgoing' && endCursor >= m.arrivesAt) {
@@ -1900,6 +3197,67 @@ button, select, input, summary { touch-action: manipulation; }
           }
         }
 
+        // Espionagem: informa a defesa do alvo (com precisão variável) e devolve os espiões
+        if (m.mission === 'spy') {
+          const n = m.troops.scout || 0;
+          const skey = `${m.targetX},${m.targetY}`;
+          let spyInfo;
+          let spyOk = false;
+          let spyLost = 0;
+          if (tile.type === 'barbarian' || tile.type === 'oasis') {
+            const sr = TI.world.spy(n, TI.world.counterIntel(tile), curTech.spy, Math.random);
+            spyOk = sr.ok;
+            spyLost = sr.lost;
+            stats.spies++;
+            if (sr.ok) {
+              const rg = getRegen(nextBarbarianStates, m.targetX, m.targetY, m.arrivesAt);
+              const trueDef = tile.type === 'barbarian' && tile.barbarian ? Math.max(20, Math.round(tile.barbarian.defense * rg)) : Math.round((70 + tile.oasis.wildlifeLevel * 55) * (tile.oasis.defMult || 1));
+              const rep = TI.world.noisy(trueDef, sr.accuracy, !!(tile.lord && tile.lord.pers === 'sly'), Math.random);
+              const lootI = tile.type === 'barbarian' && tile.barbarian ? { wood: Math.round(tile.barbarian.loot.wood * rg), clay: Math.round(tile.barbarian.loot.clay * rg), iron: Math.round(tile.barbarian.loot.iron * rg), crop: Math.round(tile.barbarian.loot.crop * rg) } : null;
+              intel[skey] = { at: m.arrivesAt, def: rep, acc: Math.round(sr.accuracy * 100), loot: lootI, regen: Math.round(rg * 100), lordId: tile.lord ? tile.lord.id : null };
+              spyInfo = `Defesa estimada: ${rep} (precisão ${Math.round(sr.accuracy * 100)}%)${lootI ? ` • Saque disponível: ~${lootI.wood} Mad, ~${lootI.clay} Bar, ~${lootI.iron} Fer, ~${lootI.crop} Cer` : ` • Feras: ${TI.world.animalsOf(tile.oasis.wildlifeLevel)}`}${tile.lord ? ` • Senhor: ${tile.lord.name} (${TI.world.PERS[tile.lord.pers].label})` : ''}. Espiões perdidos: ${sr.lost} de ${n}.`;
+            } else {
+              if (tile.lord) relations[tile.lord.id] = (relations[tile.lord.id] || 0) - 6;
+              spyInfo = `Seus espiões foram descobertos${tile.lord ? ` e a relação com ${tile.lord.name} piorou` : ''}. Espiões perdidos: ${sr.lost} de ${n}.`;
+            }
+          } else {
+            spyInfo = 'Nada para espionar neste lugar. Os espiões voltam.';
+          }
+          reports.unshift({ id: `r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, ts: m.arrivesAt, title: `Espionagem em (${m.targetX}|${m.targetY})`, kind: 'battle', outcome: spyOk ? 'victory' : 'defeat', info: spyInfo });
+          notes.push({ title: spyOk ? 'Relatório de espionagem' : 'Espiões descobertos', body: `(${m.targetX}|${m.targetY})`, tag: 'spy' });
+          if (!event) event = { sound: spyOk ? 'build' : 'defeat', toast: spyOk ? `Espionagem concluída em (${m.targetX}|${m.targetY})!` : `Espiões descobertos em (${m.targetX}|${m.targetY})!` };
+          const left = n - spyLost;
+          if (left > 0) keptMarches.push({ ...m, status: 'returning', troops: makeTroops({ scout: left }), departedAt: m.arrivesAt, arrivesAt: m.arrivesAt + m.travelMs });
+          continue;
+        }
+
+        // Reforço: as tropas ficam estacionadas na aldeia de destino e defendem junto
+        if (m.mission === 'reinforce') {
+          const dest = villages.find((vv) => vv.id === m.targetVillageId);
+          if (dest && dest.id !== origin.id) {
+            let g = dest.garrison.find((x) => x.fromId === origin.id);
+            if (!g) {
+              g = { id: `g_${Date.now()}_${origin.id}`, fromId: origin.id, fromName: origin.name, troops: makeTroops() };
+              dest.garrison.push(g);
+            }
+            for (const u of UNIT_ORDER) g.troops[u] = (g.troops[u] || 0) + (m.troops[u] || 0);
+            stats.reinforced++;
+            reports.unshift({ id: `r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, ts: m.arrivesAt, title: `Reforços em ${dest.name}`, kind: 'trade', outcome: 'victory', info: `Tropas de ${origin.name} chegaram e agora defendem ${dest.name}.` });
+            notes.push({ title: 'Reforços chegaram', body: `${origin.name} → ${dest.name}`, tag: 'reinforce' });
+            if (!event) event = { sound: 'build', toast: `Reforços chegaram em ${dest.name}!` };
+          } else {
+            keptMarches.push({ ...m, status: 'returning', departedAt: m.arrivesAt, arrivesAt: m.arrivesAt + m.travelMs });
+          }
+          continue;
+        }
+
+        // Pacto de não agressão assinado durante a marcha: as tropas voltam sem lutar
+        if (m.mission === 'raid' && tile.lord && TI.world.attackBlocked(dipView(), tile.lord)) {
+          reports.unshift({ id: `r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, ts: m.arrivesAt, title: `Ataque cancelado (${m.targetX}|${m.targetY})`, kind: 'battle', outcome: 'defeat', info: `O alvo pertence a uma aliança com a qual você tem um pacto. As tropas voltaram sem lutar.` });
+          keptMarches.push({ ...m, status: 'returning', departedAt: m.arrivesAt, arrivesAt: m.arrivesAt + m.travelMs });
+          continue;
+        }
+
         let baseAtkPow = 0;
         for (const u of UNIT_ORDER) baseAtkPow += (m.troops[u] || 0) * UNIT_CONFIG[u].atk;
         const atkPow = Math.round(baseAtkPow * atkBonusMult);
@@ -1914,13 +3272,13 @@ button, select, input, summary { touch-action: manipulation; }
 
         const ratio = atkPow / Math.max(1, defPow);
         const won = ratio >= 1;
-        const lossRate = won ? Math.min(0.65, 0.4 / Math.pow(ratio, 1.3)) : 0.85;
+        const lossRate = (won ? Math.min(0.65, 0.4 / Math.pow(ratio, 1.3)) : 0.85) * curTech.loss;
         const surv = makeTroops();
         let carry = 0;
         for (const u of UNIT_ORDER) {
           const lost = Math.min(m.troops[u] || 0, Math.round((m.troops[u] || 0) * lossRate));
           surv[u] = Math.max(0, (m.troops[u] || 0) - lost);
-          carry += surv[u] * UNIT_CONFIG[u].carry;
+          carry += surv[u] * UNIT_CONFIG[u].carry * curTech.carry;
         }
 
         const sentCount = UNIT_ORDER.reduce((s, u) => s + (m.troops[u] || 0), 0);
@@ -1946,12 +3304,23 @@ button, select, input, summary { touch-action: manipulation; }
 
         let oasisMsg = '';
         const key = `${m.targetX},${m.targetY}`;
-        if (m.mission === 'oasis' && won && tile.type === 'oasis' && !origin.oases.includes(key) && origin.oases.length < 3) {
+        const mineAlready = villages.some((vv) => vv.oases.includes(key));
+        const oSlots = TI.world.oasisSlots(getCapacities(origin).resLvl);
+        if (m.mission === 'oasis' && won && tile.type === 'oasis' && !mineAlready && origin.oases.length < oSlots) {
           origin.oases.push(key);
           oasisMsg = ` • Oásis conquistado (${tile.oasis.label})!`;
+        } else if (m.mission === 'oasis' && won && tile.type === 'oasis') {
+          oasisMsg = mineAlready ? ' • Este oásis já é seu.' : ` • Sem vaga de oásis em ${origin.name} (${oSlots}): suba a Residência.`;
         }
+        const warMult = tile.lord && TI.world.stanceOf(dipView(), tile.lord.allianceId) === 'war' ? TI.world.WAR_LOOT_MULT : 1;
+        if (warMult > 1) for (const k of ['wood', 'clay', 'iron', 'crop']) loot[k] = Math.floor(loot[k] * warMult);
+        if (tile.lord) {
+          relations[tile.lord.id] = (relations[tile.lord.id] || 0) + (won ? -14 : -5);
+          if (won && warMult > 1) oasisMsg += ` • Guerra contra [${(TI.world.allianceById(tile.lord.allianceId) || {}).tag}]: saque +25%.`;
+        }
+        delete intel[key];
         if (m.mission === 'raid' && won) {
-          nextBarbarianStates[key] = { lastRaidedAt: m.arrivesAt };
+          nextBarbarianStates[key] = { lastRaidedAt: m.arrivesAt, regenMul: tile.lord ? TI.world.PERS[tile.lord.pers].regen : 1 };
         }
 
         reports.unshift({
@@ -2004,12 +3373,21 @@ button, select, input, summary { touch-action: manipulation; }
         const tv = villages.find((v) => v.id === a.targetVillageId) || villages[0];
         const cap = getCapacities(tv);
         const dInfo = getVillageDefense(tv, prev.worldSeed);
-        const defPow = dInfo.power;
+        const aidInfo = TI.world.allyAid(dipView(), a.impactsAt, dInfo.power);
+        const defPow = dInfo.power + aidInfo.power;
         const won = defPow >= a.atkPower;
         // Baixas do defensor: proporcionais à força do atacante em relação à defesa
-        const lossRes = TI.combat.applyLosses(tv.troops, TI.combat.defenderLossRate(a.atkPower, defPow), UNIT_ORDER);
+        const defRate = TI.combat.defenderLossRate(a.atkPower, defPow) * curTech.loss;
+        const lossRes = TI.combat.applyLosses(tv.troops, defRate, UNIT_ORDER);
         for (const u of UNIT_ORDER) tv.troops[u] = lossRes.survivors[u];
         stats.defLost += lossRes.totalLost;
+        // Reforços estacionados também sofrem baixas (e voltam para casa se sobrarem tropas)
+        for (const g of tv.garrison) {
+          const gr = TI.combat.applyLosses(g.troops, defRate, UNIT_ORDER);
+          g.troops = makeTroops(gr.survivors);
+          stats.defLost += gr.totalLost;
+        }
+        tv.garrison = tv.garrison.filter((g) => UNIT_ORDER.some((u) => (g.troops[u] || 0) > 0));
         const resBefore = { ...tv.resources };
         if (!won) {
           const factor = 0.25 * (1 - dInfo.lootReduction);
@@ -2031,8 +3409,8 @@ button, select, input, summary { touch-action: manipulation; }
           kind: 'defense',
           outcome: won ? 'victory' : 'defeat',
           info: (won
-            ? `${a.attacker} repelido pela defesa (${defPow} vs ${a.atkPower}${dInfo.wallLvl > 0 ? `, Muralha Nv.${dInfo.wallLvl}` : ''}).`
-            : `${a.attacker} saqueou ${fmtNum(stolen)} recursos (defesa ${defPow} vs ${a.atkPower}${dInfo.wallLvl > 0 ? `, Muralha Nv.${dInfo.wallLvl} reduziu as perdas` : ', sem Muralha'}).`) + lossTxt,
+            ? `${a.attacker} repelido pela defesa (${defPow} vs ${a.atkPower}${dInfo.wallLvl > 0 ? `, Muralha Nv.${dInfo.wallLvl}` : ''}${aidInfo.power > 0 ? `, +${aidInfo.power} de aliados [${aidInfo.names.join(', ')}]` : ''}${dInfo.garrisonPower > 0 ? ', com reforços' : ''}).`
+            : `${a.attacker} saqueou ${fmtNum(stolen)} recursos (defesa ${defPow} vs ${a.atkPower}${dInfo.wallLvl > 0 ? `, Muralha Nv.${dInfo.wallLvl} reduziu as perdas` : ', sem Muralha'}${aidInfo.power > 0 ? `, ajuda aliada +${aidInfo.power}` : ''}).`) + lossTxt,
         });
         notes.push({ title: won ? 'Invasão repelida' : 'Aldeia saqueada', body: `${tv.name}: ${a.attacker}.${lossTxt}`, tag: 'defense' });
         event = { sound: won ? 'victory' : 'defeat', toast: won ? `Defesa bem-sucedida em ${tv.name}!` : `${tv.name} sofreu saque inimigo!` };
@@ -2050,16 +3428,27 @@ button, select, input, summary { touch-action: manipulation; }
         const tv = villages[Math.floor(Math.random() * villages.length)];
         const totalLvls = tv.fields.reduce((s, f) => s + f.level, 0);
         if (totalLvls >= 6) {
-          const tribe = TRIBES[Math.floor(Math.random() * TRIBES.length)];
+          let tribe = TRIBES[Math.floor(Math.random() * TRIBES.length)];
+          let raidMult = 1;
+          let lordId = null;
+          const pick = TI.world.pickRaider(dipView(), tv.x, tv.y, endCursor, Math.random, (x, y) => generateTile(prev.worldSeed, x, y), 14);
+          if (pick && Math.random() < 0.8) {
+            const AL = TI.world.allianceById(pick.lord.allianceId);
+            tribe = `${pick.lord.name} [${AL ? AL.tag : '?'}]`;
+            raidMult = TI.world.PERS[pick.lord.pers].atk * (pick.war ? TI.world.WAR_RAID_MULT : 1);
+            lordId = pick.lord.id;
+          }
+          const raidPow = Math.round((70 + totalLvls * 12) * raidMult);
           incoming.push({
             id: `inc_${Date.now()}`,
             targetVillageId: tv.id,
             attacker: tribe,
-            atkPower: 70 + totalLvls * 12,
+            lordId,
+            atkPower: raidPow,
             impactsAt: endCursor + 70000,
           });
           event = { sound: 'alert', toast: `ALERTA: ${tribe} marchando contra ${tv.name}!` };
-          notes.push({ title: 'INVASÃO a caminho!', body: `${tribe} marcha contra ${tv.name} (força ~${70 + totalLvls * 12}). Impacto em ~70 s.`, tag: 'incoming', urgent: true });
+          notes.push({ title: 'INVASÃO a caminho!', body: `${tribe} marcha contra ${tv.name} (força ~${raidPow}). Impacto em ~70 s.`, tag: 'incoming', urgent: true });
         }
       }
     }
@@ -2175,6 +3564,10 @@ button, select, input, summary { touch-action: manipulation; }
       v.queue = nextQ;
     }
 
+    for (const k of Object.keys(intel)) if (endCursor - intel[k].at > 6 * 3600000) delete intel[k];
+    for (const k of Object.keys(advTaken)) if (Number(k) < TI.adv.slotOf(endCursor) - 1) delete advTaken[k];
+    curTech = TI.research.mults(tech);
+
     const lastH = history[history.length - 1];
     if (!lastH || endCursor - lastH.t >= TI.stats.INTERVAL) {
       const evmNow = TI.events.prodMultNow(evNext, endCursor);
@@ -2195,6 +3588,14 @@ button, select, input, summary { touch-action: manipulation; }
         ...prev,
         stats,
         history,
+        tech,
+        research,
+        expeditions,
+        scrolls,
+        intel,
+        relations,
+        diplomacy,
+        advTaken,
         event: evNext,
         nextEventAt,
         market,
@@ -3196,7 +4597,7 @@ button, select, input, summary { touch-action: manipulation; }
       const ay = ret ? m.targetY : o.y;
       const bx = ret ? o.x : m.targetX;
       const by = ret ? o.y : m.targetY;
-      const col = m.mission === 'raid' ? '#f87171' : m.mission === 'oasis' ? '#2dd4bf' : '#fbbf24';
+      const col = m.mission === 'raid' ? '#f87171' : m.mission === 'oasis' ? '#2dd4bf' : m.mission === 'spy' ? '#a78bfa' : m.mission === 'reinforce' || m.mission === 'recall' ? '#38bdf8' : '#fbbf24';
       mapDrawRoute(ctx, toSX(ax), toSY(ay), toSX(bx), toSY(by), (now - m.departedAt) / Math.max(1, m.arrivesAt - m.departedAt), col, anim, z, 'army', m.arrivesAt - now);
     }
     // invasões a caminho: anel vermelho pulsando na aldeia alvo
@@ -3474,7 +4875,7 @@ button, select, input, summary { touch-action: manipulation; }
         <div class="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
-              <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.8.0</span>
+              <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.9.0</span>
               ${
                 state.alliance
                   ? `<span class="px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200 text-[11px] font-extrabold">[${esc(state.alliance.tag)}] Nv.${Number(state.alliance.level) || 1}</span>`
@@ -3925,6 +5326,19 @@ button, select, input, summary { touch-action: manipulation; }
       if (L >= 8) s += '<circle cx="50" cy="22" r="1.8" fill="#f4c542"/>';
       return s;
     },
+    academy(L, now) {
+      let s = '';
+      s += artRect(12, 78, 76, 10, '#d9cba5') + artRect(16, 72, 68, 7, '#e6dab6');
+      s += artRect(21, 42, 58, 30, '#f1e6c8');
+      for (const x of [24, 36, 48.5, 61, 71]) s += artRect(x, 44, 5, 28, '#fffaf0', '#6b5a35', 0.6);
+      s += artPoly('14,42 50,20 86,42', '#7a5aa8') + '<path d="M24 40L50 24M76 40L50 24" stroke="rgba(0,0,0,.2)" stroke-width=".6"/>';
+      s += artRect(43, 30, 14, 8, '#fffaf0', ART.line, 0.6) + '<path d="M46 33H54M46 35.5H52" stroke="#7a5aa8" stroke-width=".8" stroke-linecap="round"/>';
+      s += artDoor(43.5, 54, 13, 18);
+      if (L >= 3) s += artFlag(50, 20, '#7c3aed', now, 0.2, 12);
+      if (L >= 6) s += '<circle cx="18" cy="64" r="3.2" fill="#fde68a" stroke="#a16207" stroke-width=".7"/><circle cx="82" cy="64" r="3.2" fill="#fde68a" stroke="#a16207" stroke-width=".7"/>';
+      if (L >= 9) s += '<circle cx="50" cy="16" r="1.8" fill="#f4c542"/>';
+      return s;
+    },
   };
 
   function artScaffold(construct, now) {
@@ -4068,8 +5482,10 @@ button, select, input, summary { touch-action: manipulation; }
     }).join('');
     const mv = [];
     for (const a of state.incomingAttacks || []) mv.push(`<div class="flex justify-between gap-2 text-red-700 font-bold"><span class="truncate">Invasão: ${esc(a.attacker)}</span><span class="font-mono shrink-0">${fmtTime(Math.max(0, Math.ceil((a.impactsAt - now) / 1000)))}</span></div>`);
-    for (const m of state.marches || []) mv.push(`<div class="flex justify-between gap-2"><span class="truncate">${m.status === 'returning' ? 'Voltando de' : m.mission === 'settle' ? 'Colonização →' : m.mission === 'oasis' ? 'Oásis →' : 'Saque →'} (${m.targetX}|${m.targetY})</span><span class="font-mono font-bold shrink-0">${fmtTime(Math.max(0, Math.ceil((m.arrivesAt - now) / 1000)))}</span></div>`);
+    for (const m of state.marches || []) mv.push(`<div class="flex justify-between gap-2"><span class="truncate">${TI.xui.missionLabel(m)} (${m.targetX}|${m.targetY})</span><span class="font-mono font-bold shrink-0">${fmtTime(Math.max(0, Math.ceil((m.arrivesAt - now) / 1000)))}</span></div>`);
     for (const c of state.tradeCaravans || []) mv.push(`<div class="flex justify-between gap-2"><span class="truncate">Caravana ${esc(c.fromName)} → ${esc(c.toName)}</span><span class="font-mono font-bold shrink-0">${fmtTime(Math.max(0, Math.ceil((c.arrivesAt - now) / 1000)))}</span></div>`);
+    if (state.research) mv.push(`<div class="flex justify-between gap-2"><span class="truncate">Pesquisa: ${esc(TI.research.TECHS[state.research.id].name)} Nv.${state.research.level}</span><span class="font-mono font-bold shrink-0">${fmtTime(Math.max(0, Math.ceil((state.research.endsAt - now) / 1000)))}</span></div>`);
+    for (const e of state.expeditions || []) mv.push(`<div class="flex justify-between gap-2"><span class="truncate">Expedição: ${esc(TI.adv.TYPES[e.opt.type].name)}</span><span class="font-mono font-bold shrink-0">${fmtTime(Math.max(0, Math.ceil((e.endsAt - now) / 1000)))}</span></div>`);
     const ofs = ((state.market && state.market.offers) || []).length;
     const body = !ui.summaryOpen ? '' : `
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">${cells}</div>
@@ -4077,7 +5493,7 @@ button, select, input, summary { touch-action: manipulation; }
         <div class="p-2 rounded-lg bg-white border border-stone-200 space-y-0.5"><div class="font-bold text-stone-800">Obras (${v.queue.length}/${qLimit})</div>${qRows}</div>
         <div class="p-2 rounded-lg bg-white border border-stone-200 space-y-0.5"><div class="font-bold text-stone-800">Treino</div>${trRows || '<div class="text-stone-500">Nenhuma tropa em treino.</div>'}</div>
         <div class="p-2 rounded-lg bg-white border border-stone-200 space-y-0.5"><div class="font-bold text-stone-800">A caminho${ofs ? ` • ${ofs} oferta(s)` : ''}</div>${mv.join('') || '<div class="text-stone-500">Nada em trânsito.</div>'}</div>
-      </div>`;
+      </div>${TI.xui.renameHtml(v)}`;
     return `<div class="bg-stone-50 rounded-2xl border border-stone-300 p-3 shadow-sm space-y-2">
       <div class="flex items-center justify-between gap-2">
         <h2 class="font-bold text-sm text-stone-800">Resumo de ${esc(v.name)}</h2>
@@ -4116,6 +5532,8 @@ button, select, input, summary { touch-action: manipulation; }
             <div class="w-full h-1.5 bg-stone-200 rounded-full overflow-hidden"><div class="h-full ${m.done ? 'bg-emerald-500' : 'bg-amber-500'}" style="width:${pct}%"></div></div>
             <div class="text-[10px] text-stone-500">Recompensa: +${fmtNum(m.reward.wood)} de cada recurso</div></div>`;
         }).join('')}</div>`).join('');
+    } else if (ui.progTab === 'ranking') {
+      body = TI.xui.rankingHtml(now);
     } else {
       const s = state.stats;
       const card = (label, value, sub) => `<div class="p-2.5 rounded-xl bg-white border border-stone-200"><div class="text-[10px] font-bold uppercase text-stone-500">${label}</div><div class="font-mono font-black text-lg text-stone-800">${value}</div>${sub ? `<div class="text-[10px] text-stone-500">${sub}</div>` : ''}</div>`;
@@ -4134,7 +5552,7 @@ button, select, input, summary { touch-action: manipulation; }
         <div class="p-3 rounded-xl bg-white border border-stone-200 space-y-1"><h3 class="font-bold text-sm text-stone-800">Saques acumulados</h3>${TI.stats.lineChart(times, lootSeries, { label: 'Saques acumulados' })}</div>`;
     }
     return `<div class="bg-stone-50 rounded-2xl border border-stone-300 p-4 shadow-sm space-y-3">
-      <div class="flex items-center justify-between gap-2"><h2 class="font-bold text-base text-stone-800">Progresso</h2><div class="flex gap-1.5">${tabBtn('missions', 'Missões')}${tabBtn('stats', 'Estatísticas')}</div></div>${body}</div>`;
+      <div class="flex items-center justify-between gap-2"><h2 class="font-bold text-base text-stone-800">Progresso</h2><div class="flex gap-1.5">${tabBtn('missions', 'Missões')}${tabBtn('stats', 'Estatísticas')}${tabBtn('ranking', 'Ranking')}</div></div>${body}</div>`;
   }
 
   const RES_NAMES = { wood: 'Madeira', clay: 'Barro', iron: 'Ferro', crop: 'Cereal' };
@@ -4390,6 +5808,9 @@ button, select, input, summary { touch-action: manipulation; }
     // ====================================================================
     // ABA ALIANÇAS
     // ====================================================================
+    if (ui.tab === 'alliance' && ui.allyTab === 'diplomacy') {
+      return TI.xui.allyBar() + TI.xui.diploHtml(v, now);
+    }
     if (ui.tab === 'alliance') {
       const hasEmbassy = cap.embassyLvl > 0;
       const al = state.alliance;
@@ -4401,6 +5822,7 @@ button, select, input, summary { touch-action: manipulation; }
       const canRecruitNpc = al && al.members.length < ALLIANCE_NPCS.length && cap.embassyLvl >= al.members.length + 1;
 
       return `
+        ${TI.xui.allyBar()}
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           <div class="lg:col-span-7 bg-stone-50 rounded-2xl border border-stone-300 p-4 shadow-sm space-y-4">
             <div>
@@ -4557,6 +5979,7 @@ button, select, input, summary { touch-action: manipulation; }
               <p class="text-[11px] text-stone-500">Clique em qualquer ponto do radar para navegar pelo mapa de 151×151.</p>
             </div>
 
+            ${TI.xui.oasisPanelHtml()}
             <div class="bg-white rounded-xl border border-stone-300 p-4 shadow-sm space-y-2 text-xs">
               <h3 class="font-bold text-sm text-stone-800">Legenda</h3>
               <div class="grid grid-cols-2 gap-2">
@@ -4574,6 +5997,8 @@ button, select, input, summary { touch-action: manipulation; }
                 <div class="flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-dashed border-red-400"></span>Saque (ida e volta)</div>
                 <div class="flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-dashed border-teal-400"></span>Conquista de oásis</div>
                 <div class="flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-dashed border-amber-400"></span>Colonização</div>
+                <div class="flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-dashed border-violet-400"></span>Espionagem</div>
+                <div class="flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-dashed border-sky-400"></span>Reforços</div>
                 <div class="flex items-center gap-2"><span class="inline-block w-6 border-t-2 border-dotted border-yellow-500"></span>Caravana do mercado</div>
                 <div class="flex items-center gap-2"><span class="inline-block w-3 h-3 rounded-full border-2 border-red-500"></span>Aldeia sob ataque</div>
               </div>
@@ -4586,12 +6011,16 @@ button, select, input, summary { touch-action: manipulation; }
     // ====================================================================
     // ABA QUARTEL & TROPAS (COM ÍCONES SVG, TEMPORIZADOR E LOTE)
     // ====================================================================
+    if (ui.tab === 'barracks' && ui.milTab && ui.milTab !== 'troops') {
+      return TI.xui.milPanel(v, now);
+    }
     if (ui.tab === 'barracks') {
       const resLvl = cap.resLvl;
       const barLvl = cap.barracksLvl;
       const barSpeedMult = Math.max(0.4, 1 - Math.max(0, barLvl - 1) * 0.03);
 
       return `
+        ${TI.xui.milBar()}
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           <div class="lg:col-span-7 bg-stone-50 rounded-2xl border border-stone-300 p-4 shadow-sm space-y-3.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -5027,18 +6456,20 @@ button, select, input, summary { touch-action: manipulation; }
   function attackSummaryData(v, t) {
     const sel = TI.combat.clampSelection(ui.attackSel, v.troops);
     const sum = TI.combat.COMBAT_UNITS.reduce((s, u) => s + sel[u], 0);
-    const atk = TI.combat.attackPower(sel, UNIT_CONFIG, getAllianceBonuses(state.alliance).atkPct);
-    const carry = TI.combat.carryCapacity(sel, UNIT_CONFIG);
-    const speed = TI.combat.slowestSpeed(sel, UNIT_CONFIG);
+    const atk = TI.combat.attackPower(sel, UNIT_CONFIG, ((1 + getAllianceBonuses(state.alliance).atkPct / 100) * curTech.atk - 1) * 100);
+    const carry = Math.round(TI.combat.carryCapacity(sel, UNIT_CONFIG) * curTech.carry);
+    const speed = TI.combat.slowestSpeed(sel, UNIT_CONFIG) * curTech.speed;
     const dist = Math.hypot(t.x - v.x, t.y - v.y);
     const sec = speed > 0 ? Math.max(4, Math.round((Math.max(1, dist) / speed) * 3600)) : 0;
-    const defEst = estimateTargetDefense(t, Date.now());
+    const per = TI.xui.perceived(t, Date.now());
+    const defEst = per.value;
+    const defLabel = per.label;
     const remaining = {};
     for (const u of UNIT_ORDER) remaining[u] = Math.max(0, (v.troops[u] || 0) - (sel[u] || 0));
     const homeDef = getVillageDefense({ ...v, troops: remaining }, state.worldSeed).power;
     const ratio = atk / Math.max(1, defEst);
     const verdict = sum === 0 ? ['Selecione tropas', 'text-stone-500'] : ratio >= 1.3 ? ['Vitória provável', 'text-emerald-700'] : ratio >= 1 ? ['Disputada: vitória apertada', 'text-amber-700'] : ['Derrota provável', 'text-red-700'];
-    return { sel, sum, atk, carry, speed, sec, defEst, homeDef, verdict };
+    return { sel, sum, atk, carry, speed, sec, defEst, defLabel, homeDef, verdict };
   }
 
   function refreshAttackSummary() {
@@ -5086,7 +6517,7 @@ button, select, input, summary { touch-action: manipulation; }
       <div class="grid grid-cols-2 gap-x-3 gap-y-0.5 p-2 rounded-lg bg-white border border-amber-200 text-[11px]">
         <span>Tropas enviadas: <strong id="atkSumCount">${fmtNum(d.sum)}</strong></span>
         <span>Ataque: <strong id="atkSumPow">${fmtNum(d.atk)}</strong></span>
-        <span>Defesa do alvo: <strong>~${fmtNum(d.defEst)}</strong></span>
+        <span class="col-span-2">Defesa do alvo: <strong>${d.defLabel}</strong>${d.defLabel.includes('estimativa') ? ' <span class="text-stone-500">— envie espiões para saber melhor</span>' : ''}</span>
         <span>Carga: <strong id="atkSumCarry">${fmtNum(d.carry)}</strong></span>
         <span>Viagem (ida): <strong id="atkSumTime">${d.sum > 0 ? fmtTime(d.sec) : '—'}</strong></span>
         <span>Defesa em casa: <strong id="atkSumHome">${fmtNum(d.homeDef)}</strong></span>
@@ -5135,7 +6566,8 @@ button, select, input, summary { touch-action: manipulation; }
       v.troops.equites +
       v.troops.scout +
       v.troops.catapult;
-    const canAttack = !isPeace && (t.type === 'barbarian' || t.type === 'oasis') && combatCount > 0;
+    const pactBlock = t.type === 'barbarian' && t.lord ? TI.world.attackBlocked(state, t.lord) : null;
+    const canAttack = !isPeace && !pactBlock && (t.type === 'barbarian' || t.type === 'oasis') && combatCount > 0;
 
     return `
       <div id="tileModalBg" class="fixed inset-0 z-50 bg-stone-950/70 flex items-center justify-center p-4">
@@ -5146,6 +6578,7 @@ button, select, input, summary { touch-action: manipulation; }
           </div>
           <div class="p-5 space-y-3 text-xs">
             ${biomeInfoHtml(t.x, t.y, t.type)}
+            ${TI.xui.tileExtraHtml(t, now)}
             ${t.type === 'barbarian' ? `<p class="text-stone-700">Recuperação atual: <strong>${Math.round(getRegen(state.barbarianStates, t.x, t.y, now) * 100)}%</strong> • Saque estimado: ~${t.barbarian.loot.wood} Mad, ~${t.barbarian.loot.clay} Bar, ~${t.barbarian.loot.iron} Fer, ~${t.barbarian.loot.crop} Cer.</p>` : ''}
             ${t.type === 'oasis' ? `<p class="text-teal-900 font-semibold">Conquistar este oásis adiciona ${t.oasis.label} à aldeia ativa.</p>` : ''}
             ${
@@ -5172,6 +6605,7 @@ button, select, input, summary { touch-action: manipulation; }
                   </div>`
                 : ''
             }
+            ${pactBlock ? `<div class="p-2.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 font-semibold">${pactBlock} Rompa o pacto na aba Aliança > Diplomacia para atacar.</div>` : ''}
             ${
               isPeace && (t.type === 'barbarian' || t.type === 'oasis')
                 ? `<div class="p-2.5 rounded-xl bg-sky-50 border border-sky-300 text-sky-900 font-semibold inline-flex items-center gap-1.5">${svgIcon('peace', 'w-4 h-4 shrink-0')}<span>Período de paz de 21 dias ativo: ataques e conquistas estão bloqueados.</span></div>`
@@ -5271,6 +6705,7 @@ button, select, input, summary { touch-action: manipulation; }
   }
 
   function bindEvents(v, cap, now) {
+    TI.xui.bind();
     document.querySelectorAll('.nav-btn').forEach((btn) => {
       btn.onclick = () => {
         ui.tab = btn.dataset.tab;
@@ -5895,7 +7330,7 @@ button, select, input, summary { touch-action: manipulation; }
         const sent = makeTroops(selNow);
         for (const u of TI.combat.COMBAT_UNITS) v.troops[u] -= selNow[u];
         const dist = Math.hypot(t.x - v.x, t.y - v.y);
-        const travelMs = Math.max(4000, Math.round((Math.max(1, dist) / TI.combat.slowestSpeed(selNow, UNIT_CONFIG)) * 3600000));
+        const travelMs = Math.max(4000, Math.round((Math.max(1, dist) / (TI.combat.slowestSpeed(selNow, UNIT_CONFIG) * curTech.speed)) * 3600000));
         state.marches.push({
           id: `m_${Date.now()}`,
           originVillageId: v.id,
@@ -6096,6 +7531,18 @@ button, select, input, summary { touch-action: manipulation; }
     if (cloud.user && cloud.dirty) pushCloudSave(false);
   });
   TI.pwa.onChange(() => render());
+
+  TI.xui.init({
+    state: () => state,
+    get ui() { return ui; },
+    UNIT_CONFIG, UNIT_ORDER, svgIcon, fmtNum, fmtTime, esc, RES_NAMES, getCapacities, getActiveVillage, canAfford, subRes, makeTroops,
+    saveNow: () => saveNow(), setToast: (m, e) => setToast(m, e), render: () => render(),
+    play: (k) => sfx.play(state.soundEnabled, k),
+    generateTile: (a, b, c) => generateTile(a, b, c),
+    curTech: () => curTech,
+    estimateTrue: (t, n) => estimateTargetDefense(t, n),
+  });
+  TI.debug = { get state() { return state; }, get ui() { return ui; }, render: () => render(), FIELD_PROD_TABLE, STORAGE_BONUS_TABLE, UNIT_CONFIG, BUILDING_CONFIG, FIELD_CONFIG, fieldCost, fieldSec, bldCost, bldSec, getHourlyProd, getCapacities, getVillageDefense, generateTile, stepSimulation, createInitialState, migrateState, makeTroops, getRegen };
 
   render();
 })();
