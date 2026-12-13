@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Travian Idle v1.9.2</title>
+  <title>Travian Idle v1.9.3</title>
   <meta name="theme-color" content="#1c1917" />
   <meta name="description" content="Jogo idle de construção de aldeias, tropas e comércio. Instalável e com modo offline." />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -1381,7 +1381,7 @@ button, select, input, summary { touch-action: manipulation; }
       const sec = Math.max(4, Math.round((Math.max(1, dist) / (X.UNIT_CONFIG.scout.speed * X.curTech().speed)) * 3600));
       h += `<div class="p-2.5 rounded-xl bg-white border border-stone-300 space-y-1.5"><div class="font-bold text-stone-800">Espionagem</div>
         ${sc > 0 ? `<div class="flex items-center gap-2"><span>Espiões (${sc} em casa):</span><input id="spyQty" type="number" inputmode="numeric" min="1" max="${sc}" value="${q}" class="w-16 px-1.5 py-1 rounded border border-stone-300 font-mono text-xs text-right bg-white" /><span id="spyOdds" class="text-[11px] text-stone-600">sucesso ~${pr}% • ${X.fmtTime(sec)}</span></div>
-          <button id="btnSendSpy" class="w-full py-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-white font-bold cursor-pointer">Enviar espiões</button>` : '<p class="text-stone-500">Treine Espiões no Quartel para saber a defesa real antes de atacar.</p>'}</div>`;
+          ${X.ui.spyConfirm === `${t.x},${t.y}` ? `<div id="spyConfirm" class="p-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 text-amber-950 space-y-1.5"><div class="font-semibold">Enviar ${q} espião(ões) para (${t.x}|${t.y})? Chance de sucesso ~${pr}%; viagem de ${X.fmtTime(sec)}. Espiões descobertos morrem.</div><div class="flex gap-2"><button id="btnSpyYes" class="flex-1 py-2 rounded-lg bg-stone-800 hover:bg-stone-700 text-white font-bold cursor-pointer">Confirmar envio</button><button id="btnSpyNo" class="flex-1 py-2 rounded-lg bg-stone-200 hover:bg-stone-300 font-bold cursor-pointer">Cancelar</button></div></div>` : `<button id="btnSendSpy" class="w-full py-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-white font-bold cursor-pointer">Enviar espiões</button>`}` : '<p class="text-stone-500">Treine Espiões no Quartel para saber a defesa real antes de atacar.</p>'}</div>`;
     }
     if (t.type === 'player_village') {
       const pv = s.villages.find((vl) => vl.x === t.x && vl.y === t.y);
@@ -1537,9 +1537,23 @@ button, select, input, summary { touch-action: manipulation; }
       sq.oninput = () => { ui.spyQty = Math.max(1, Math.floor(Number(sq.value) || 1)); };
       sq.onchange = () => { sq.value = Math.max(1, Math.min(v.troops.scout || 1, Math.floor(Number(sq.value) || 1))); ui.spyQty = Number(sq.value); };
     }
-    const bs = document.getElementById('btnSendSpy');
-    if (bs) bs.onclick = () => {
+    if (!ui.inspectedTile) ui.spyConfirm = null;
+    const bs0 = document.getElementById('btnSendSpy');
+    if (bs0) bs0.onclick = () => {
+      if (Date.now() < (ui.modalOpenedAt || 0)) return; // evita clique "vazado" ao abrir a janela
       const t = ui.inspectedTile;
+      if (!t) return;
+      ui.spyConfirm = `${t.x},${t.y}`;
+      ui.spyArmedAt = Date.now() + 600;
+      X.render();
+    };
+    const bsn = document.getElementById('btnSpyNo');
+    if (bsn) bsn.onclick = () => { ui.spyConfirm = null; X.render(); };
+    const bs = document.getElementById('btnSpyYes');
+    if (bs) bs.onclick = () => {
+      if (Date.now() < (ui.spyArmedAt || 0)) return;
+      const t = ui.inspectedTile;
+      ui.spyConfirm = null;
       const have = v.troops.scout || 0;
       const n = Math.max(1, Math.min(have, Math.floor(Number(ui.spyQty) || 1)));
       if (!t || have < 1) return X.setToast('Sem espiões em casa.', true);
@@ -1669,7 +1683,7 @@ button, select, input, summary { touch-action: manipulation; }
   </script>
   <script>
 // ========================================================================
-// TRAVIAN IDLE V1.9.2 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
+// TRAVIAN IDLE V1.9.3 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
 // ========================================================================
 (function () {
   // Credenciais do Supabase configuradas:
@@ -4875,7 +4889,7 @@ button, select, input, summary { touch-action: manipulation; }
         <div class="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
-              <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.9.2</span>
+              <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.9.3</span>
               ${
                 state.alliance
                   ? `<span class="px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200 text-[11px] font-extrabold">[${esc(state.alliance.tag)}] Nv.${Number(state.alliance.level) || 1}</span>`
