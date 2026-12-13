@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Travian Idle v1.9.3</title>
+  <title>Travian Idle v1.9.6</title>
   <meta name="theme-color" content="#1c1917" />
   <meta name="description" content="Jogo idle de construção de aldeias, tropas e comércio. Instalável e com modo offline." />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -160,7 +160,7 @@ button, select, input, summary { touch-action: manipulation; }
     TYPES,
     // próximo sorteio: entre 40 e 110 minutos
     nextDelay(rng) {
-      return (40 + rng() * 70) * MIN;
+      return (300 + rng() * 540) * MIN; // eventos raros: a cada 5 a 14 horas
     },
     spawn(now, rng) {
       const type = pick(rng);
@@ -1683,7 +1683,7 @@ button, select, input, summary { touch-action: manipulation; }
   </script>
   <script>
 // ========================================================================
-// TRAVIAN IDLE V1.9.3 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
+// TRAVIAN IDLE V1.9.6 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
 // ========================================================================
 (function () {
   // Credenciais do Supabase configuradas:
@@ -2599,7 +2599,7 @@ button, select, input, summary { touch-action: manipulation; }
       history: [],
       missionsClaimed: {},
       event: null,
-      nextEventAt: now + 35 * 60000,
+      nextEventAt: now + 3 * 3600000,
       market: { taken: {}, offers: [] },
       alertState: {},
       tech: {},
@@ -3436,9 +3436,9 @@ button, select, input, summary { touch-action: manipulation; }
 
     if (endCursor >= nextRaid && incoming.length === 0) {
       if (endCursor < (prev.peaceEndsAt || 0)) {
-        nextRaid = prev.peaceEndsAt + 90000;
+        nextRaid = prev.peaceEndsAt + 6 * 3600000; // 6 h de folga depois que a paz acaba
       } else {
-        nextRaid = endCursor + 180000;
+        nextRaid = endCursor + (5 + Math.random() * 7) * 3600000; // próxima investida em 5 a 12 h
         const tv = villages[Math.floor(Math.random() * villages.length)];
         const totalLvls = tv.fields.reduce((s, f) => s + f.level, 0);
         if (totalLvls >= 6) {
@@ -3446,23 +3446,42 @@ button, select, input, summary { touch-action: manipulation; }
           let raidMult = 1;
           let lordId = null;
           const pick = TI.world.pickRaider(dipView(), tv.x, tv.y, endCursor, Math.random, (x, y) => generateTile(prev.worldSeed, x, y), 14);
+          let ox = null, oy = null;
           if (pick && Math.random() < 0.8) {
             const AL = TI.world.allianceById(pick.lord.allianceId);
             tribe = `${pick.lord.name} [${AL ? AL.tag : '?'}]`;
             raidMult = TI.world.PERS[pick.lord.pers].atk * (pick.war ? TI.world.WAR_RAID_MULT : 1);
             lordId = pick.lord.id;
+            ox = pick.x; oy = pick.y;
+          } else {
+            // tribo genérica: sai de um tile bárbaro real, visível no mapa
+            const cands = [];
+            for (let dy = -16; dy <= 16; dy++) for (let dx = -16; dx <= 16; dx++) {
+              const d = Math.hypot(dx, dy);
+              if (d < 3 || d > 16) continue;
+              const t = generateTile(prev.worldSeed, tv.x + dx, tv.y + dy);
+              if (t && t.type === 'barbarian') cands.push([tv.x + dx, tv.y + dy]);
+            }
+            if (cands.length) { const c = cands[Math.floor(Math.random() * cands.length)]; ox = c[0]; oy = c[1]; }
           }
-          const raidPow = Math.round((70 + totalLvls * 12) * raidMult);
-          incoming.push({
-            id: `inc_${Date.now()}`,
-            targetVillageId: tv.id,
-            attacker: tribe,
-            lordId,
-            atkPower: raidPow,
-            impactsAt: endCursor + 70000,
-          });
-          event = { sound: 'alert', toast: `ALERTA: ${tribe} marchando contra ${tv.name}!` };
-          notes.push({ title: 'INVASÃO a caminho!', body: `${tribe} marcha contra ${tv.name} (força ~${raidPow}). Impacto em ~70 s.`, tag: 'incoming', urgent: true });
+          if (ox === null) { nextRaid = endCursor + 3600000; } else {
+            const raidPow = Math.round((70 + totalLvls * 12) * raidMult);
+            const dist = Math.hypot(ox - tv.x, oy - tv.y);
+            const travel = Math.max(60000, Math.round(dist / 14 * 3600000));
+            incoming.push({
+              id: `inc_${Date.now()}`,
+              targetVillageId: tv.id,
+              attacker: tribe,
+              lordId,
+              atkPower: raidPow,
+              originX: ox, originY: oy,
+              departedAt: endCursor,
+              impactsAt: endCursor + travel,
+            });
+            const eta = fmtTime(Math.ceil(travel / 1000));
+            event = { sound: 'alert', toast: `ALERTA: ${tribe} (${ox}|${oy}) marchando contra ${tv.name}! Chega em ${eta}` };
+            notes.push({ title: 'INVASÃO a caminho!', body: `${tribe} parte de (${ox}|${oy}) contra ${tv.name} (força ~${raidPow}). Impacto em ${eta}.`, tag: 'incoming', urgent: true });
+          }
         }
       }
     }
@@ -4618,6 +4637,11 @@ button, select, input, summary { touch-action: manipulation; }
     for (const a of state.incomingAttacks || []) {
       const tv = state.villages.find((vl) => vl.id === a.targetVillageId);
       if (!tv) continue;
+      if (a.originX != null) {
+        mapDrawRoute(ctx, toSX(a.originX), toSY(a.originY), toSX(tv.x), toSY(tv.y), (now - a.departedAt) / Math.max(1, a.impactsAt - a.departedAt), '#ef4444', anim, z, 'army', a.impactsAt - now);
+        ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(toSX(a.originX), toSY(a.originY), z * 0.55, 0, 6.283); ctx.stroke();
+      }
       const p = 0.5 + 0.5 * Math.sin(anim / 180);
       ctx.strokeStyle = `rgba(239,68,68,${0.45 + p * 0.5})`;
       ctx.lineWidth = 3;
@@ -4889,7 +4913,7 @@ button, select, input, summary { touch-action: manipulation; }
         <div class="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
-              <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.9.3</span>
+              <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.9.6</span>
               ${
                 state.alliance
                   ? `<span class="px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200 text-[11px] font-extrabold">[${esc(state.alliance.tag)}] Nv.${Number(state.alliance.level) || 1}</span>`
@@ -4927,7 +4951,7 @@ button, select, input, summary { touch-action: manipulation; }
           ${
             incAtk
               ? `<div class="px-3 py-2 rounded-xl bg-red-950 border border-red-500 text-red-100 flex items-center justify-between gap-2 text-xs font-bold animate-pulse">
-                  <span class="inline-flex items-center gap-1.5">${svgIcon('alert', 'w-4 h-4 text-red-400')}<span>INVASÃO: ${esc(incAtk.attacker)} (Força ~${Number(incAtk.atkPower) || 0} • Sua defesa: ${getVillageDefense(state.villages.find((vl) => vl.id === incAtk.targetVillageId) || v).power})</span></span>
+                  <span class="inline-flex items-center gap-1.5">${svgIcon('alert', 'w-4 h-4 text-red-400')}<span>INVASÃO: ${esc(incAtk.attacker)}${incAtk.originX != null ? ` de (${incAtk.originX}|${incAtk.originY})` : ''} (Força ~${Number(incAtk.atkPower) || 0} • Sua defesa: ${getVillageDefense(state.villages.find((vl) => vl.id === incAtk.targetVillageId) || v).power})</span></span>
                   <span class="font-mono bg-red-800 px-2 py-0.5 rounded">Impacto: ${fmtTime(Math.max(0, Math.ceil((incAtk.impactsAt - now) / 1000)))}</span>
                 </div>`
               : ''
@@ -5495,7 +5519,7 @@ button, select, input, summary { touch-action: manipulation; }
       return `<div class="flex justify-between gap-2"><span class="truncate">${t.count - t.completedCount}x ${(UNIT_CONFIG[t.unitType] || {}).name || 'Tropas'}</span><span class="font-mono font-bold shrink-0">${fmtTime(left)}</span></div>`;
     }).join('');
     const mv = [];
-    for (const a of state.incomingAttacks || []) mv.push(`<div class="flex justify-between gap-2 text-red-700 font-bold"><span class="truncate">Invasão: ${esc(a.attacker)}</span><span class="font-mono shrink-0">${fmtTime(Math.max(0, Math.ceil((a.impactsAt - now) / 1000)))}</span></div>`);
+    for (const a of state.incomingAttacks || []) mv.push(`<div class="flex justify-between gap-2 text-red-700 font-bold"><span class="truncate">Invasão: ${esc(a.attacker)}${a.originX != null ? ` (${a.originX}|${a.originY})` : ''}</span><span class="font-mono shrink-0">${fmtTime(Math.max(0, Math.ceil((a.impactsAt - now) / 1000)))}</span></div>`);
     for (const m of state.marches || []) mv.push(`<div class="flex justify-between gap-2"><span class="truncate">${TI.xui.missionLabel(m)} (${m.targetX}|${m.targetY})</span><span class="font-mono font-bold shrink-0">${fmtTime(Math.max(0, Math.ceil((m.arrivesAt - now) / 1000)))}</span></div>`);
     for (const c of state.tradeCaravans || []) mv.push(`<div class="flex justify-between gap-2"><span class="truncate">Caravana ${esc(c.fromName)} → ${esc(c.toName)}</span><span class="font-mono font-bold shrink-0">${fmtTime(Math.max(0, Math.ceil((c.arrivesAt - now) / 1000)))}</span></div>`);
     if (state.research) mv.push(`<div class="flex justify-between gap-2"><span class="truncate">Pesquisa: ${esc(TI.research.TECHS[state.research.id].name)} Nv.${state.research.level}</span><span class="font-mono font-bold shrink-0">${fmtTime(Math.max(0, Math.ceil((state.research.endsAt - now) / 1000)))}</span></div>`);
@@ -6584,8 +6608,8 @@ button, select, input, summary { touch-action: manipulation; }
     const canAttack = !isPeace && !pactBlock && (t.type === 'barbarian' || t.type === 'oasis') && combatCount > 0;
 
     return `
-      <div id="tileModalBg" class="fixed inset-0 z-50 bg-stone-950/70 flex items-center justify-center p-4">
-        <div class="bg-white rounded-2xl max-w-md w-full border border-stone-300 shadow-2xl overflow-hidden">
+      <div id="tileModalBg" class="fixed inset-0 z-50 bg-stone-950/70 flex items-center justify-center p-3">
+        <div id="tileModalCard" class="bg-white rounded-2xl max-w-md w-full border border-stone-300 shadow-2xl overflow-y-auto overscroll-contain" style="max-height:92vh;max-height:92dvh;-webkit-overflow-scrolling:touch">
           <div class="px-5 py-3.5 bg-stone-900 text-white flex items-center justify-between">
             <div><span class="font-mono text-xs text-amber-300">(${t.x} | ${t.y}) • ${dist} campos</span><h3 class="font-bold text-base">${t.type === 'player_village' ? esc((state.villages.find((vl) => vl.x === t.x && vl.y === t.y) || v).name) : t.type === 'barbarian' ? t.barbarian.name : t.type === 'oasis' ? `Oásis (${t.oasis.label})` : `Vale Abandonado (${t.valley.label})`}</h3></div>
             <button id="closeTileModal" class="text-stone-400 hover:text-white cursor-pointer">${svgIcon('cross', 'w-5 h-5')}</button>
@@ -6641,7 +6665,7 @@ button, select, input, summary { touch-action: manipulation; }
     const lastSyncStr = cloud.lastSyncedAt ? new Date(cloud.lastSyncedAt).toLocaleTimeString('pt-BR') : 'Ainda não sincronizado';
     return `
       <div id="saveModalBg" class="fixed inset-0 z-50 bg-stone-950/70 flex items-center justify-center p-4">
-        <div class="bg-white rounded-2xl max-w-md w-full border border-stone-300 shadow-2xl overflow-hidden max-h-[90vh] overflow-y-auto">
+        <div class="bg-white rounded-2xl max-w-md w-full border border-stone-300 shadow-2xl overflow-y-auto overscroll-contain" style="max-height:92vh;max-height:92dvh">
           <div class="px-5 py-3.5 bg-stone-900 text-white flex items-center justify-between">
             <h3 class="font-bold text-base">Conta na Nuvem (Supabase) &amp; Save</h3>
             <button id="closeSaveModal" class="text-stone-400 hover:text-white cursor-pointer">${svgIcon('cross', 'w-5 h-5')}</button>
@@ -6729,7 +6753,7 @@ button, select, input, summary { touch-action: manipulation; }
     if (bEPY) bEPY.onclick = () => {
       const t0 = Date.now();
       state.peaceEndsAt = t0;
-      state.nextRaidCheckAt = t0 + 90000;
+      state.nextRaidCheckAt = t0 + 2 * 3600000;
       ui.peaceConfirm = false;
       saveNow();
       setToast('Período de paz encerrado. Ataques e conquistas liberados!', false);
