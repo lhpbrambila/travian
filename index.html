@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Travian Idle v1.9.1</title>
+  <title>Travian Idle v1.9.2</title>
   <meta name="theme-color" content="#1c1917" />
   <meta name="description" content="Jogo idle de construção de aldeias, tropas e comércio. Instalável e com modo offline." />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -1669,7 +1669,7 @@ button, select, input, summary { touch-action: manipulation; }
   </script>
   <script>
 // ========================================================================
-// TRAVIAN IDLE V1.9.1 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
+// TRAVIAN IDLE V1.9.2 — ARTE DAS CONSTRUÇÕES + BIOMAS + CORREÇÃO COLONIZADORES + ÍCONES SVG + CLOUD SAVE
 // ========================================================================
 (function () {
   // Credenciais do Supabase configuradas:
@@ -4875,7 +4875,7 @@ button, select, input, summary { touch-action: manipulation; }
         <div class="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
-              <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.9.1</span>
+              <span class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/50 text-amber-300 text-[11px] font-extrabold">V1.9.2</span>
               ${
                 state.alliance
                   ? `<span class="px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200 text-[11px] font-extrabold">[${esc(state.alliance.tag)}] Nv.${Number(state.alliance.level) || 1}</span>`
@@ -4893,7 +4893,7 @@ button, select, input, summary { touch-action: manipulation; }
               <span class="hidden md:inline-block text-[10px] font-mono px-2 py-0.5 rounded bg-stone-800 border border-stone-700 text-amber-300">Seed: ${esc(state.worldSeed)}</span>
               ${
                 isPeace
-                  ? `<span class="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200">${svgIcon('peace', 'w-3 h-3')}<span>Paz: ${peaceDays}d ${peaceHours}h</span></span>`
+                  ? `<span class="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-sky-950 border border-sky-500/60 text-sky-200">${svgIcon('peace', 'w-3 h-3')}<span>Paz: ${peaceDays > 0 ? `${peaceDays}d ${peaceHours}h` : peaceHours > 0 ? `${peaceHours}h ${Math.floor((peaceRemMs % 3600000) / 60000)}min` : `${Math.max(1, Math.ceil(peaceRemMs / 60000))}min`}</span></span>`
                   : ''
               }
             </div>
