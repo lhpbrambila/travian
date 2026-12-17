@@ -1,0 +1,34 @@
+/* Travian Idle — estilos (animações da cena da aldeia) */
+body {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+button, select, input, summary { touch-action: manipulation; }
+/* Cena da aldeia (aba Campos) */
+.fv-sway { transform-box: fill-box; transform-origin: 50% 100%; animation: fvSway 3.4s ease-in-out infinite; }
+@keyframes fvSway { 0%, 100% { transform: rotate(-2.5deg); } 50% { transform: rotate(2.5deg); } }
+.fv-smoke { animation: fvSmoke 4s linear infinite; opacity: 0; }
+@keyframes fvSmoke { 0% { transform: translate(0, 0) scale(.5); opacity: 0; } 15% { opacity: .55; } 100% { transform: translate(2px, -8px) scale(1.5); opacity: 0; } }
+.fv-pulse { animation: fvPulse 1.6s ease-in-out infinite; }
+@keyframes fvPulse { 0%, 100% { opacity: .2; } 50% { opacity: 1; } }
+.fv-spin { transform-box: fill-box; transform-origin: center; animation: fvSpin 14s linear infinite; }
+@keyframes fvSpin { to { transform: rotate(360deg); } }
+.fv-flicker { transform-box: fill-box; transform-origin: 50% 100%; animation: fvFlicker 1.1s ease-in-out infinite; }
+@keyframes fvFlicker { 0%, 100% { opacity: .95; transform: scale(1); } 50% { opacity: .6; transform: scale(.8); } }
+.fv-field, .fv-center, .wall-btn { cursor: pointer; outline: none; }
+.fv-field .fv-glyph { transition: transform .15s; transform-box: fill-box; transform-origin: 50% 100%; }
+.fv-field:hover .fv-glyph, .fv-field:focus-visible .fv-glyph, .fv-center:hover .fv-glyph { transform: scale(1.1); }
+.wall-btn:hover, .wall-btn:focus-visible { stroke: rgba(251, 191, 36, .4); }
+.fv-flag { transform-box: fill-box; transform-origin: 0 50%; animation: fvFlag 2.2s ease-in-out infinite; }
+@keyframes fvFlag { 0%, 100% { transform: skewY(-7deg) scaleX(1); } 50% { transform: skewY(7deg) scaleX(.9); } }
+@media (prefers-reduced-motion: reduce) {
+  .fv-flag { animation: none; }
+  .fv-sway, .fv-smoke, .fv-pulse, .fv-spin, .fv-flicker { animation: none; }
+  .fv-smoke { opacity: .3; }
+}
